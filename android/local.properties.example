@@ -1,0 +1,18 @@
+# TGMusic for Android: copy to local.properties (not committed) and fill in your own values.
+sdk.dir=C\:\Users\you\Android\Sdk
+
+# https://my.telegram.org -> API development tools
+TG_API_ID=
+TG_API_HASH=
+
+# Optional: built-in tunnel and paid access (empty = off)
+TG_XRAY=
+TG_XRAY_ALT=
+TG_RESERVE_HOST=
+TG_VPN_API=
+TG_VPN_PIN=
+
+# Optional: your own signing key (otherwise the public test key of the repository is used)
+TG_KEYSTORE=
+TG_KEYSTORE_PASSWORD=
+TG_KEY_ALIAS=

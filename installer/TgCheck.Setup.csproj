@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Установщик TGMusic: .NET Framework 4.8 уже есть в Windows 10/11, поэтому установщик крошечный.
+       Саму программу он скачивает из последнего релиза GitHub (olegabdhse/TGMusic). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>TGMusic-Setup</AssemblyName>
+    <RootNamespace>TgCheck.Setup</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>TGMusic</Product>
+    <AssemblyTitle>Установка TGMusic</AssemblyTitle>
+    <!-- Своя версия и свой репозиторий (не TG Check 2.x из Directory.Build.props). -->
+    <Version>1.0.0</Version>
+    <UpdateRepo>olegabdhse/TGMusic</UpdateRepo>
+    <Company>TGMusic</Company>
+    <Copyright>TGMusic</Copyright>
+  </PropertyGroup>
+
+  <!-- Иконка TGMusic — та же, что у программы (tgmusic.ico порта). -->
+  <PropertyGroup>
+    <ApplicationIcon>logo\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="logo\app.png" LogicalName="logo.png" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+
+</Project>

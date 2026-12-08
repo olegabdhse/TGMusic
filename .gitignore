@@ -1,0 +1,11 @@
+# local settings and build output (never committed)
+.env
+env.bin
+local.properties
+android/local.properties
+desktop/out/
+desktop/Telegram/Resources/tgcheck/xray.exe
+android/TMessagesProj/src/main/jniLibs/arm64-v8a/libxray.so
+installer/bin/
+installer/obj/
+*.log
