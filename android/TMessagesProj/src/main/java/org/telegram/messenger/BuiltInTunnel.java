@@ -409,6 +409,14 @@ public class BuiltInTunnel {
         rule.put("type", "field");
         rule.put("network", "tcp,udp");
         rule.put("balancerTag", "b");
+        final JSONArray rules = new JSONArray();
+        if (device) {
+            // TGMusic: QUIC (UDP 443) through the tunnel stalls the browsers until they give up on it; refused at once,
+            // they go over TCP right away
+            outbounds.put(new JSONObject().put("tag", "block").put("protocol", "blackhole"));
+            rules.put(new JSONObject().put("type", "field").put("network", "udp").put("port", "443").put("outboundTag", "block"));
+        }
+        rules.put(rule);
 
         final JSONObject balancer = new JSONObject();
         balancer.put("tag", "b");
@@ -425,7 +433,7 @@ public class BuiltInTunnel {
         config.put("log", new JSONObject().put("loglevel", "warning"));
         config.put("inbounds", new JSONArray().put(inbound));
         config.put("outbounds", outbounds);
-        config.put("routing", new JSONObject().put("balancers", new JSONArray().put(balancer)).put("rules", new JSONArray().put(rule)));
+        config.put("routing", new JSONObject().put("balancers", new JSONArray().put(balancer)).put("rules", rules));
         config.put("observatory", observatory);
         return config;
     }
@@ -480,7 +488,15 @@ public class BuiltInTunnel {
             final String path = link.getQueryParameter("path");
             xhttp.put("path", TextUtils.isEmpty(path) ? "/" : path);
             final String mode = link.getQueryParameter("mode");
-            xhttp.put("mode", TextUtils.isEmpty(mode) ? "auto" : mode);
+            // TGMusic: one stream both ways over REALITY (the server's "auto" takes it) and the connections kept and reused:
+            // a new site does not wait for a new TLS handshake (measured: the first request 3 s -> 0.9 s)
+            xhttp.put("mode", TextUtils.isEmpty(mode) || "auto".equals(mode) ? (security == null || "reality".equals(security) ? "stream-one" : "auto") : mode);
+            xhttp.put("extra", new JSONObject().put("xmux", new JSONObject()
+                .put("maxConcurrency", "16-32")
+                .put("cMaxReuseTimes", 0)
+                .put("hMaxRequestTimes", "600-900")
+                .put("hMaxReusableSecs", "1800-3000")
+                .put("hKeepAlivePeriod", 30)));
             final String xhttpHost = link.getQueryParameter("host");
             if (!TextUtils.isEmpty(xhttpHost)) xhttp.put("host", xhttpHost);
             stream.put("xhttpSettings", xhttp);

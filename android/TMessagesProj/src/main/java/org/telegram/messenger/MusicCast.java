@@ -44,8 +44,8 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     public static final int IDLE = 0, REMOTE = 1, HOST = 2;
 
     private static final int MAX_TEXT = 4096, SCHEDULE_SECONDS = 300 * 86400, MAX_SKEW = 60, PER_REQUEST = 100, SEEN_MAX = 500;
-    private static final long DELETE_AFTER_MS = 6000, SEARCH_MS = 2000, NOBODY_MS = 3000, ANSWER_MS = 60_000, PROMPT_MS = 60_000,
-            HEARTBEAT_MS = 60_000, HEARTBEAT_PLAYING_MS = 15_000, LOST_MS = 150_000, STATE_DELAY_MS = 700, START_LIMIT_MS = 20_000, OWN_PAUSE_MS = 2500, BUSY_MS = 8000, SILENT_MS = 5000;
+    private static final long DELETE_AFTER_MS = 20_000, SEARCH_MS = 2000, NOBODY_MS = 3000, ANSWER_MS = 60_000, PROMPT_MS = 60_000,
+            HEARTBEAT_MS = 60_000, HEARTBEAT_PLAYING_MS = 30_000, LOST_MS = 150_000, STATE_DELAY_MS = 700, START_LIMIT_MS = 20_000, OWN_PAUSE_MS = 2500, BUSY_MS = 8000, SILENT_MS = 5000;
     private static final String CHANNEL = "tgcheck_cast";
     private static final int NOTIFICATION_ID = 0x7c457;
 
@@ -272,6 +272,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 return;
             }
             final long now = SystemClock.elapsedRealtime();
+            if (now < floodUntil) { // Telegram asked to wait: nothing goes until then
+                AndroidUtilities.runOnUIThread(this, floodUntil - now);
+                return;
+            }
             final Iterator<java.util.Map.Entry<Long, JSONObject>> it = pendingCmds.entrySet().iterator();
             while (it.hasNext()) {
                 final java.util.Map.Entry<Long, JSONObject> e = it.next();
@@ -392,6 +396,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         }
         deviceId = id;
         sequence = prefs.getInt("seq", 0);
+        startRelay();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             final NotificationCenter center = NotificationCenter.getInstance(a);
             center.addObserver(this, NotificationCenter.messagePlayingDidStart);
@@ -674,6 +679,27 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         }));
     }
 
+    // v1.8: the sent ones are deleted together, one request in DELETE_AFTER_MS, not one per message
+    private final HashMap<Integer, ArrayList<Integer>> toDelete = new HashMap<>();
+    private boolean deleteTickSet;
+    private final Runnable deleteTick = () -> {
+        deleteTickSet = false;
+        for (java.util.Map.Entry<Integer, ArrayList<Integer>> e : toDelete.entrySet()) {
+            if (!e.getValue().isEmpty()) deleteScheduled(e.getKey(), new ArrayList<>(e.getValue()), "batch");
+        }
+        toDelete.clear();
+    };
+
+    private void deleteLater(int account, int messageId) {
+        ArrayList<Integer> list = toDelete.get(account);
+        if (list == null) toDelete.put(account, list = new ArrayList<>());
+        list.add(messageId);
+        if (!deleteTickSet) {
+            deleteTickSet = true;
+            AndroidUtilities.runOnUIThread(deleteTick, DELETE_AFTER_MS);
+        }
+    }
+
     private void deleteScheduled(int account, ArrayList<Integer> ids, String why) {
         final TLRPC.TL_messages_deleteScheduledMessages delete = new TLRPC.TL_messages_deleteScheduledMessages();
         delete.peer = new TLRPC.TL_inputPeerSelf();
@@ -707,8 +733,135 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         ConnectionsManager.forceReconnect();
     }
 
-    /** Sends the command as a raw request: its updates are not applied here, only the id is taken to delete it later. */
+    // ===================================================================== v1.9: the relay of our server
+    // The devices of one profile talk through our server (bound to the profile in the bot): no limit of messages of the
+    // account, no scheduled messages. Frequent ones (state, cmd, fy) go there when the other device polls it too; the rare
+    // ones (who, here, cast, accept, decline, bye) go both ways, so a device that does not poll still gets them; a failed
+    // send goes through Telegram. Without the server (no binding, other builds) everything is as before.
+    private static final long RELAY_OK_MS = 45_000;
+    private volatile boolean relayBound = true;
+    private volatile long relayOkAt;
+    private volatile java.util.Set<String> relayOnline = new java.util.HashSet<>();
+    private volatile int relayRole = IDLE;
+    private Thread relayThread;
+    private final java.util.concurrent.ExecutorService relaySender = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private void startRelay() {
+        if (relayThread != null || !TgVpnAccess.enabled()) return;
+        relayThread = new Thread(this::relayLoop, "MusicCastRelay");
+        relayThread.setDaemon(true);
+        relayThread.start();
+    }
+
+    private boolean relayUsable() {
+        return relayBound && relayOkAt != 0 && SystemClock.elapsedRealtime() - relayOkAt < RELAY_OK_MS;
+    }
+
+    private void relayLoop() {
+        long after = -1, backoff = 2000;
+        boolean wasOk = false;
+        while (true) {
+            try {
+                if (relayRole == IDLE && ApplicationLoader.mainInterfacePaused) { // nobody needs it now
+                    Thread.sleep(2000);
+                    continue;
+                }
+                final JSONObject answer = TgVpnAccess.castPost("/v1/cast/poll", new JSONObject().put("after", after).put("id", deviceId), 35_000);
+                final int status = answer != null ? answer.optInt("_status") : 0;
+                if (status != 200) {
+                    relayOkAt = 0;
+                    if (wasOk) {
+                        wasOk = false;
+                        AndroidUtilities.runOnUIThread(() -> journal("relay lost (" + status + ")"));
+                    }
+                    if (status == 403) relayBound = false;
+                    Thread.sleep(status == 403 ? 60_000 : backoff);
+                    backoff = Math.min(backoff * 2, 60_000);
+                    continue;
+                }
+                relayBound = true;
+                relayOkAt = SystemClock.elapsedRealtime();
+                backoff = 2000;
+                if (!wasOk) {
+                    wasOk = true;
+                    AndroidUtilities.runOnUIThread(() -> journal("relay on"));
+                }
+                after = answer.optLong("seq", after);
+                final java.util.HashSet<String> online = new java.util.HashSet<>();
+                final JSONArray ids = answer.optJSONArray("online");
+                if (ids != null) for (int i = 0; i < ids.length(); i++) online.add(ids.optString(i));
+                relayOnline = online;
+                final JSONArray messages = answer.optJSONArray("msgs");
+                if (messages != null) {
+                    for (int i = 0; i < messages.length(); i++) {
+                        final String json = messages.optString(i);
+                        AndroidUtilities.runOnUIThread(() -> receive(role != IDLE ? linkAccount : UserConfig.selectedAccount, json));
+                    }
+                }
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception e) {
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException ignore) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private static boolean isRare(String type) {
+        return "who".equals(type) || "here".equals(type) || "cast".equals(type) || "accept".equals(type)
+            || "decline".equals(type) || "bye".equals(type);
+    }
+
     private void send(int account, JSONObject o, Sent sent) {
+        final String type = o.optString("t");
+        if (relayUsable()) {
+            if (isRare(type)) {
+                relaySend(account, o, null); // and through Telegram below
+            } else {
+                final String to = o.has("to") && !o.isNull("to") ? o.optString("to") : null;
+                if (to != null && relayOnline.contains(to)) {
+                    relaySend(account, o, sent);
+                    return;
+                }
+            }
+        }
+        sendTelegram(account, o, sent);
+    }
+
+    /** sent != null: the only way it goes, Telegram takes it when the server fails. */
+    private void relaySend(int account, JSONObject o, Sent sent) {
+        final String text = o.toString();
+        final String what = seqOf(o);
+        relaySender.execute(() -> {
+            JSONObject answer = null;
+            try {
+                answer = TgVpnAccess.castPost("/v1/cast/send", new JSONObject().put("msg", text), 10_000);
+            } catch (Exception ignore) {
+            }
+            final boolean ok = answer != null && answer.optInt("_status") == 200;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (ok) {
+                    journal("relay sent " + what);
+                    if (sent != null) sent.done(null);
+                } else {
+                    journal("relay failed " + what + ": through Telegram");
+                    relayOkAt = 0;
+                    if (sent != null) {
+                        try {
+                            sendTelegram(account, new JSONObject(text), sent);
+                        } catch (Exception ignore) {
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    /** Sends the command as a raw request: its updates are not applied here, only the id is taken to delete it later. */
+    private void sendTelegram(int account, JSONObject o, Sent sent) {
         final String text = PREFIX + o.toString();
         final String what = seqOf(o);
         final TLRPC.TL_messages_sendMessage req = new TLRPC.TL_messages_sendMessage();
@@ -753,6 +906,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             AndroidUtilities.runOnUIThread(() -> {
                 if (error != null) {
                     journal("send failed " + what + " " + error.code + " " + error.text);
+                    if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                        floodUntil = Math.max(floodUntil, SystemClock.elapsedRealtime() + waitOf(error) * 1000L);
+                    }
                     if (tooManyScheduled(error)) sweepScheduled(account);
                 } else {
                     journal("sent " + what + (messageId == 0 ? " (no id: not deleted)" : ""));
@@ -760,9 +916,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 }
                 if (messageId != 0) {
                     pendingIds.put(messageId, account);
-                    final ArrayList<Integer> ids = new ArrayList<>();
-                    ids.add(messageId);
-                    AndroidUtilities.runOnUIThread(() -> deleteScheduled(account, ids, what), DELETE_AFTER_MS);
+                    deleteLater(account, messageId);
                 }
                 if (sent != null) {
                     if (!over[0]) {
@@ -1164,6 +1318,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         stopWaiting();
         if (role != IDLE && !from.equals(peerId)) sayBye(false);
         role = REMOTE;
+        relayRole = role;
         linkAccount = account;
         peerId = from;
         peerName = name;
@@ -1487,6 +1642,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private void endLink(String reason) {
         if (role != IDLE) journal("link end (" + reason + ") with " + peerName + " as " + (role == HOST ? "host" : "remote"));
         role = IDLE;
+        relayRole = role;
         pendingCmds.clear();
         pendingSince.clear(); pendingLast.clear(); pendingSends.clear();
         AndroidUtilities.cancelRunOnUIThread(resendTick);
@@ -1684,6 +1840,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         journal("link start with " + o.optString("n", from) + " as host");
         sweepScheduled(account); // leftovers of earlier links do not count toward the limit
         role = HOST;
+        relayRole = role;
         linkAccount = account;
         peerId = from;
         peerName = o.optString("n", from);
@@ -1750,10 +1907,24 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private long emptySince;
     private static final long EMPTY_HOLD_MS = 5000;
 
+    // v1.8: Telegram limits the messages of one account (both devices share it): FLOOD_WAIT_X stops every send for X s,
+    // and a state goes at most once in STATE_GAP_MS; what changes meanwhile goes in the next one.
+    private long floodUntil, lastStateAt;
+    private static final long STATE_GAP_MS = 5000;
+
     private void sendState() {
         if (role != HOST) return;
         if (stateInFlight) {
             statePending = true;
+            return;
+        }
+        final long nowMs = SystemClock.elapsedRealtime();
+        // through our server there is no limit of messages: no gap (v1.9)
+        final boolean viaRelay = relayUsable() && peerId != null && relayOnline.contains(peerId);
+        final long allowedAt = Math.max(floodUntil, lastStateAt + (viaRelay ? 0 : STATE_GAP_MS));
+        if (nowMs < allowedAt) {
+            AndroidUtilities.cancelRunOnUIThread(stateSoon);
+            AndroidUtilities.runOnUIThread(stateSoon, allowedAt - nowMs);
             return;
         }
         if (hostStarting && SystemClock.elapsedRealtime() - hostStartedAt < START_LIMIT_MS) return; // the new queue is not on yet
@@ -1820,6 +1991,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             return;
         }
         stateInFlight = true;
+        lastStateAt = SystemClock.elapsedRealtime();
         final int account = linkAccount;
         send(account, o, error -> {
             stateInFlight = false;

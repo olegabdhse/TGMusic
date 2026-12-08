@@ -318,6 +318,49 @@ public class TgVpnAccess {
         }
     }
 
+    /** TGMusic cast relay: a POST with the code of this device; null when the server did not answer. "_status" holds the HTTP code. */
+    public static JSONObject castPost(String path, JSONObject body, int readTimeoutMs) {
+        if (!enabled()) return null;
+        HttpsURLConnection connection = null;
+        try {
+            connection = (HttpsURLConnection) new URL("https://" + BuildConfig.TG_VPN_API.trim() + path).openConnection(Proxy.NO_PROXY);
+            connection.setSSLSocketFactory(pinnedFactory());
+            connection.setHostnameVerifier(PINNED_HOST);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(readTimeoutMs);
+            connection.setUseCaches(false);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            body.put("code", deviceCode());
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body.toString().getBytes("UTF-8"));
+            }
+            final int code = connection.getResponseCode();
+            final InputStream in = code < 400 ? connection.getInputStream() : connection.getErrorStream();
+            final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            if (in != null) {
+                try (InputStream stream = in) {
+                    final byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = stream.read(buffer)) > 0) bytes.write(buffer, 0, read);
+                }
+            }
+            JSONObject answer;
+            try {
+                answer = new JSONObject(bytes.toString("UTF-8"));
+            } catch (Exception e) {
+                answer = new JSONObject();
+            }
+            answer.put("_status", code);
+            return answer;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private static boolean matchesPin(Certificate certificate) {
         try {
             final byte[] hash = MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());

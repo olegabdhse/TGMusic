@@ -8,6 +8,7 @@ the prefix and the behavior must stay the same in both).
 #include "window/window_music.h"
 #include "window/window_music_covers.h"
 #include "window/window_lang.h"
+#include "window/window_connection.h"
 #include "window/window_session_controller.h"
 #include "window/window_controller.h"
 #include "window/notifications_manager.h"
@@ -60,17 +61,18 @@ using Type = AudioMsgId::Type;
 constexpr auto kVersion = 1;
 constexpr auto kMaxLength = 4096;
 constexpr auto kScheduleDays = 300;
-constexpr auto kDeleteDelay = crl::time(6000);
+constexpr auto kDeleteDelay = crl::time(20000);
 constexpr auto kMaxSkew = 60; // Seconds between "at" and now.
 constexpr auto kSearchSpinner = crl::time(2000);
 constexpr auto kSearchEmpty = crl::time(3000);
 constexpr auto kAnswerTimeout = crl::time(60000);
 constexpr auto kPromptTimeout = crl::time(60000);
 constexpr auto kHeartbeat = crl::time(60000);
-constexpr auto kHeartbeatPlaying = crl::time(15000);
+constexpr auto kHeartbeatPlaying = crl::time(30000);
 constexpr auto kMaxLag = 60000LL; // Milliseconds of "atms" trusted.
 constexpr auto kHostLost = crl::time(150000);
 constexpr auto kStateDelay = crl::time(700);
+constexpr auto kStateGap = crl::time(5000);
 constexpr auto kRetryDelay = crl::time(3000);
 constexpr auto kPingBefore = crl::time(20000); // "who" before the link is lost.
 constexpr auto kLocalPlayGrace = crl::time(2500);
@@ -604,6 +606,26 @@ private:
 		Fn<void(bool, int)> done = nullptr);
 	void cleanupScheduled();
 	void deleteSent(MsgId id);
+	// v1.9: the relay of our server (see cast-protocol.md).
+	void sendViaTelegram(
+		QString text,
+		QString what,
+		qint64 sequence,
+		Fn<void(bool, int)> done);
+	void relaySend(
+		QString json,
+		QString what,
+		qint64 sequence,
+		Fn<void(bool, int)> done);
+	void relayPoll();
+	[[nodiscard]] bool relayUsable() const;
+	qint64 _relayAfter = -1;
+	crl::time _relayOkAt = 0;
+	crl::time _relayBackoff = 2000;
+	bool _relayBound = true;
+	bool _relayWasOk = false;
+	base::flat_set<QString> _relayOnline;
+	base::Timer _relayTimer;
 	// v1.7: a cmd / fy kept until acked (sent again after 4, 8, 16, 30 s; 60 s).
 	void sendAcked(QJsonObject command);
 	void resendPending();
@@ -728,6 +750,13 @@ private:
 	bool _stateInFlight = false;
 	bool _stateDirty = false;
 	base::Timer _stateRetry;
+	// v1.8: Telegram limits the messages of the account (shared by all the
+	// devices): FLOOD_WAIT_X stops every send for X s, a state goes at most
+	// once in kStateGap, the sent ones are deleted together.
+	crl::time _floodUntil = 0;
+	crl::time _lastStateAt = 0;
+	std::vector<MsgId> _toDelete;
+	base::Timer _deleteTimer;
 	// The remote: "who" sent before the link is given up.
 	bool _pinged = false;
 
@@ -783,7 +812,28 @@ Manager::Manager(not_null<Main::Session*> session)
 	}
 }) {
 	_stateRetry.setCallback([=] { sendState(); });
+	_relayTimer.setCallback([=] { relayPoll(); });
+	if (CastRelayAvailable()) {
+		relayPoll();
+	}
 	_resendTimer.setCallback([=] { resendPending(); });
+	_deleteTimer.setCallback([=] {
+		auto ids = QVector<MTPint>();
+		for (const auto id : base::take(_toDelete)) {
+			ids.push_back(MTP_int(int(id.bare)));
+		}
+		if (ids.isEmpty()) {
+			return;
+		}
+		_session->api().request(MTPmessages_DeleteScheduledMessages(
+			MTP_inputPeerSelf(),
+			MTP_vector<MTPint>(ids)
+		)).fail([=](const MTP::Error &error) {
+			CastLog(u"delete %1 failed: %2"_q
+				.arg(ids.size())
+				.arg(error.type()));
+		}).send();
+	});
 	_stuckTimer.setCallback([=] {
 		if (_mode == Mode::Host && _stateInFlight) {
 			// v1.7: no answer in 15 s: failed, the latest state again.
@@ -910,6 +960,37 @@ std::pair<QJsonArray, int> Manager::send(
 		command.insert(u"qk"_q, QueueKey(queue));
 		text = serialize();
 	}
+	{
+		// v1.9: frequent messages through our server when the other device
+		// polls it too; the rare ones both ways (a device that does not poll
+		// still gets them).
+		const auto type = command.value(u"t"_q).toString();
+		const auto rare = (type == u"who"_q)
+			|| (type == u"here"_q)
+			|| (type == u"cast"_q)
+			|| (type == u"accept"_q)
+			|| (type == u"decline"_q)
+			|| (type == u"bye"_q);
+		if (relayUsable()) {
+			const auto json = text.mid(Prefix().size());
+			const auto to = command.value(u"to"_q).toString();
+			if (rare) {
+				relaySend(json, what, sequence, nullptr);
+			} else if (!to.isEmpty() && _relayOnline.contains(to)) {
+				relaySend(json, what, sequence, std::move(done));
+				return { queue, index };
+			}
+		}
+	}
+	sendViaTelegram(text, what, sequence, std::move(done));
+	return { queue, index };
+}
+
+void Manager::sendViaTelegram(
+		QString text,
+		QString what,
+		qint64 sequence,
+		Fn<void(bool, int)> done) {
 	using Flag = MTPmessages_SendMessage::Flag;
 	const auto weak = base::make_weak(this);
 	CastLog(u"send %1 s=%2 len=%3"_q
@@ -938,9 +1019,12 @@ std::pair<QJsonArray, int> Manager::send(
 		// The updates of the result are not applied: the message is
 		// never stored here, only deleted a few seconds later.
 		if (const auto id = SentId(result)) {
-			base::call_delayed(kDeleteDelay, weak, [=] {
-				deleteSent(id);
-			});
+			if (weak) {
+				_toDelete.push_back(id);
+				if (!_deleteTimer.isActive()) {
+					_deleteTimer.callOnce(kDeleteDelay);
+				}
+			}
 		} else {
 			CastLog(u"sent %1 s=%2: no id, not deleted"_q
 				.arg(what)
@@ -956,6 +1040,11 @@ std::pair<QJsonArray, int> Manager::send(
 			.arg(qint64(sequence))
 			.arg(error.code())
 			.arg(type));
+		if (const auto wait = FloodWait(type); wait > 0 && weak) {
+			_floodUntil = std::max(
+				_floodUntil,
+				crl::now() + crl::time(wait) * 1000);
+		}
 		if (type == u"SCHEDULE_TOO_MUCH"_q && weak) {
 			// Leftovers fill the scheduled list: cleaned, then sent again.
 			cleanupScheduled();
@@ -964,7 +1053,94 @@ std::pair<QJsonArray, int> Manager::send(
 			done(false, FloodWait(type));
 		}
 	}).send();
-	return { queue, index };
+}
+
+bool Manager::relayUsable() const {
+	return _relayBound
+		&& _relayOkAt
+		&& (crl::now() - _relayOkAt < crl::time(45000));
+}
+
+void Manager::relaySend(
+		QString json,
+		QString what,
+		qint64 sequence,
+		Fn<void(bool, int)> done) {
+	const auto weak = base::make_weak(this);
+	CastRelayPost(
+		u"/v1/cast/send"_q,
+		QJsonObject{ { u"msg"_q, json } },
+		crl::time(10000),
+		[=](QJsonObject answer, int status) {
+			if (!weak) {
+				return;
+			} else if (status == 200) {
+				CastLog(u"relay sent %1 s=%2"_q.arg(what).arg(sequence));
+				if (done) {
+					done(true, 0);
+				}
+				return;
+			}
+			CastLog(u"relay failed %1 s=%2 (%3): through Telegram"_q
+				.arg(what)
+				.arg(sequence)
+				.arg(status));
+			_relayOkAt = 0;
+			if (done) {
+				sendViaTelegram(Prefix() + json, what, sequence, done);
+			}
+		});
+}
+
+void Manager::relayPoll() {
+	const auto weak = base::make_weak(this);
+	CastRelayPost(
+		u"/v1/cast/poll"_q,
+		QJsonObject{
+			{ u"after"_q, double(_relayAfter) },
+			{ u"id"_q, Self().id },
+		},
+		crl::time(35000),
+		[=](QJsonObject answer, int status) {
+			if (!weak) {
+				return;
+			} else if (status != 200) {
+				_relayOkAt = 0;
+				if (_relayWasOk) {
+					_relayWasOk = false;
+					CastLog(u"relay lost (%1)"_q.arg(status));
+				}
+				if (status == 403) {
+					_relayBound = false;
+				}
+				_relayTimer.callOnce(status == 403
+					? crl::time(60000)
+					: _relayBackoff);
+				_relayBackoff = std::min(_relayBackoff * 2, crl::time(60000));
+				return;
+			}
+			_relayBound = true;
+			_relayOkAt = crl::now();
+			_relayBackoff = 2000;
+			if (!_relayWasOk) {
+				_relayWasOk = true;
+				CastLog(u"relay on"_q);
+			}
+			_relayAfter = qint64(answer.value(u"seq"_q).toDouble(
+				double(_relayAfter)));
+			_relayOnline.clear();
+			for (const auto &id : answer.value(u"online"_q).toArray()) {
+				_relayOnline.emplace(id.toString());
+			}
+			const auto messages = answer.value(u"msgs"_q).toArray();
+			_relayTimer.callOnce(crl::time(50));
+			for (const auto &message : messages) {
+				received(message.toString());
+				if (!weak) {
+					return;
+				}
+			}
+		});
 }
 
 void Manager::deleteSent(MsgId id) {
@@ -1034,6 +1210,9 @@ void Manager::resendPending() {
 		_outgoing.clear();
 	}
 	const auto now = crl::now();
+	if (now < _floodUntil) {
+		return; // Telegram asked to wait: nothing goes until then.
+	}
 	for (auto i = begin(_outgoing); i != end(_outgoing);) {
 		if (now - i->first > kResendFor) {
 			CastLog(u"pending %1 s=%2 given up: no ack in 60 s"_q
@@ -2075,6 +2254,18 @@ void Manager::sendState() {
 		_stateDirty = true;
 		return;
 	}
+	{
+		// Through our server there is no limit of messages: no gap (v1.9).
+		const auto viaRelay = relayUsable() && _relayOnline.contains(_linkId);
+		const auto allowed = std::max(
+			_floodUntil,
+			_lastStateAt + (viaRelay ? crl::time(0) : kStateGap));
+		const auto left = allowed - crl::now();
+		if (left > 0) {
+			_stateTimer.callOnce(left);
+			return;
+		}
+	}
 	_stateRetry.cancel();
 	const auto now = MusicCastCurrent(_session);
 	auto command = QJsonObject{
@@ -2130,6 +2321,7 @@ void Manager::sendState() {
 	command.insert(u"ack"_q, _ackIn);
 	_stateInFlight = true;
 	_stateDirty = false;
+	_lastStateAt = crl::now();
 	const auto sendId = ++_stateSendId;
 	_stuckTimer.callOnce(kStuckSend);
 	struct Sent {

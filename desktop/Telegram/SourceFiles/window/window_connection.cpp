@@ -2094,4 +2094,53 @@ void ShowConnectionPanel(
 	}));
 }
 
+bool CastRelayAvailable() {
+	return PaidVpn();
+}
+
+void CastRelayPost(
+		const QString &path,
+		QJsonObject body,
+		crl::time timeout,
+		Fn<void(QJsonObject answer, int status)> done) {
+	if (!PaidVpn()) {
+		done(QJsonObject(), 0);
+		return;
+	}
+	static auto network = (QNetworkAccessManager*)nullptr;
+	if (!network) {
+		network = new QNetworkAccessManager(QCoreApplication::instance());
+		network->setProxy(QNetworkProxy::NoProxy);
+	}
+	auto request = QNetworkRequest(QUrl(
+		u"https://"_q + QString::fromUtf8(TGC_VPN_API).trimmed() + path));
+	request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+	request.setTransferTimeout(int(timeout));
+	body.insert(u"code"_q, DeviceCode());
+	const auto reply = network->post(
+		request,
+		QJsonDocument(body).toJson(QJsonDocument::Compact));
+	const auto pin = QByteArray(TGC_VPN_PIN).trimmed().toLower();
+	const auto pinned = [=] {
+		return !pin.isEmpty() && (reply->sslConfiguration().peerCertificate(
+		).digest(QCryptographicHash::Sha256).toHex() == pin);
+	};
+	QObject::connect(reply, &QNetworkReply::sslErrors, [=](
+			const QList<QSslError> &errors) {
+		if (pinned()) {
+			reply->ignoreSslErrors(errors);
+		}
+	});
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		reply->deleteLater();
+		const auto status = reply->attribute(
+			QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		if (!pinned() || !status) {
+			done(QJsonObject(), 0);
+			return;
+		}
+		done(QJsonDocument::fromJson(reply->readAll()).object(), status);
+	});
+}
+
 } // namespace Window

@@ -39,4 +39,13 @@ void VpnPay();
 // The login page: the bot by a QR code, to pay from the phone.
 void ShowVpnPayBox(std::shared_ptr<Ui::Show> show);
 
+// TGMusic cast relay: a POST to the access server with the code of this
+// device; status 0 when it did not answer (or the build has no server).
+[[nodiscard]] bool CastRelayAvailable();
+void CastRelayPost(
+	const QString &path,
+	QJsonObject body,
+	crl::time timeout,
+	Fn<void(QJsonObject answer, int status)> done);
+
 } // namespace Window
