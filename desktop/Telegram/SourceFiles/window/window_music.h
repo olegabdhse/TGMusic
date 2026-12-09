@@ -59,6 +59,7 @@ struct MusicCastSong {
 	QString performer;
 	QString title;
 	int duration = 0; // Seconds.
+	QString cover; // The address of the cover the host shows (may be empty).
 };
 struct MusicCastState {
 	std::vector<MusicCastSong> queue;
@@ -66,6 +67,9 @@ struct MusicCastState {
 	crl::time position = 0; // Milliseconds.
 	crl::time duration = 0;
 	bool playing = false;
+	// v2.0: q[index] is chosen but does not play yet (found, fetched):
+	// the remote keeps its starting mark until it really plays.
+	bool starting = false;
 	DocumentData *document = nullptr;
 };
 [[nodiscard]] MusicCastState MusicCastCurrent(
@@ -103,5 +107,7 @@ void MusicCastAdoptForYou(
 	std::vector<MusicCastSong> songs);
 // The queue of the music page changed (a new list, shuffle, a song gone).
 [[nodiscard]] rpl::producer<> MusicCastQueueChanges();
+// The chosen song started to play (or gave up): the state goes again.
+[[nodiscard]] rpl::producer<> MusicCastStartingChanges();
 
 } // namespace Window

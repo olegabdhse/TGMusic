@@ -2576,8 +2576,11 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing) {
         final MediaController controller = MediaController.getInstance();
         final int version = ++playVersion;
+        final String shownCover = coverFor(track); // the picture its row showed
+        final MessageObject interrupted = controller.getPlayingMessageObject();
         resolve(track, true, () -> {
             if (version != playVersion) return;
+            keepShownCover(track, shownCover);
             if (track.message == null) {
                 Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr("Эта песня не нашлась в Telegram"), Toast.LENGTH_SHORT).show();
                 dropFromForYou(track);
@@ -2589,6 +2592,13 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             queuedTitles.clear();
             queuedFiles.clear();
             takeIntoQueue(track);
+            // v2.0: the song this choice cut off does not come back after it (it stood further in the chosen list)
+            if (interrupted != null && interrupted.getDocument() != null && track.message.getDocument() != null
+                    && interrupted.getDocument().id != track.message.getDocument().id) {
+                takeIntoQueue(fromMessage(interrupted));
+                interrupted.audioProgress = 0;
+                interrupted.audioProgressSec = 0;
+            }
             final ArrayList<MessageObject> ordered = new ArrayList<>();
             final ArrayList<Track> missing = new ArrayList<>();
             boolean afterCurrent = false;
@@ -2597,7 +2607,14 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                     afterCurrent = true;
                     ordered.add(t.message);
                 } else if (t.message != null) {
-                    if (takeIntoQueue(t)) ordered.add(t.message);
+                    keepShownCover(t, null);
+                    if (takeIntoQueue(t)) {
+                        // a song heard before starts from its beginning, not where it was left
+                        t.message.audioProgress = 0;
+                        t.message.audioProgressSec = 0;
+                        t.message.forceSeekTo = -1;
+                        ordered.add(t.message);
+                    }
                 } else if (afterCurrent && !queuedTitles.contains(titleKey(t))) {
                     missing.add(t);
                 }
@@ -2607,6 +2624,15 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             toFind = missing;
             findMore(FIND_FIRST);
         });
+    }
+
+    // v2.0: the player shows the picture the list showed for the song. Its file often has none of its own, and its tags
+    // may name it otherwise than the list did, so the cover known by name was not found for it.
+    private void keepShownCover(Track t, String shown) {
+        final TLRPC.Document document = t.message != null ? t.message.getDocument() : null;
+        if (document == null || covers.get(document.id) != null) return;
+        final String cover = !TextUtils.isEmpty(shown) ? shown : coverFor(t);
+        if (!TextUtils.isEmpty(cover)) covers.put(document.id, cover);
     }
 
     private boolean extending;

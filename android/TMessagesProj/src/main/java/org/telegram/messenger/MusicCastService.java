@@ -268,7 +268,7 @@ public class MusicCastService extends Service {
                     .addAction(new Notification.Action.Builder(0, TgLang.tr("Отключить"), action(ACTION_STOP, 13)).build());
             return host.build();
         }
-        final MusicCast.Song song = cast.getRemoteSong();
+        final MusicCast.Song song = cast.getShownSong();
         final boolean playing = cast.isRemotePlaying(), busy = cast.isRemoteBusy();
         final String title = TgLang.tr("Играет на %1", cast.getPeerName() != null ? cast.getPeerName() : "");
         final String text = song != null ? MusicCast.songText(song.artist, song.title) : "";

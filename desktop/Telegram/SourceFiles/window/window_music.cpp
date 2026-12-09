@@ -10696,6 +10696,15 @@ MusicCastState MusicCastCurrent(not_null<Main::Session*> session) {
 	}
 	const auto page = CastPage(session, false);
 	if (page && page->castQueue(&result.queue, &result.index)) {
+		if (PendingData()) {
+			// v2.0: the old song may still sound while the chosen one is
+			// looked for: it is not told as the chosen one playing.
+			result.starting = true;
+			result.playing = false;
+			result.position = 0;
+			result.duration = 0;
+			result.document = nullptr;
+		}
 		if (!result.duration && result.index >= 0) {
 			result.duration = result.queue[result.index].duration
 				* crl::time(1000);
@@ -10875,6 +10884,10 @@ void MusicCastAdoptForYou(
 
 rpl::producer<> MusicCastQueueChanges() {
 	return CastQueueChanged().events();
+}
+
+rpl::producer<> MusicCastStartingChanges() {
+	return PendingChanges().events();
 }
 
 } // namespace Window

@@ -353,11 +353,10 @@ public class TgVpnAccess {
                 answer = new JSONObject();
             }
             answer.put("_status", code);
-            return answer;
+            return answer; // the connection is not closed: the next command goes over it, without a new TLS handshake
         } catch (Exception e) {
-            return null;
-        } finally {
             if (connection != null) connection.disconnect();
+            return null;
         }
     }
 

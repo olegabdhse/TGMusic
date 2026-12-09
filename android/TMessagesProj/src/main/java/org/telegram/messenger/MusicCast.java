@@ -64,6 +64,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     public static class Song {
         public String artist = "", title = "";
         public int duration;
+        public String cover; // v2.0: the cover the host shows for it (an address), when it knows one
         private MusicHub.Track track;
 
         /** The song for the cover search by performer and title (one per song, so it is looked for once). */
@@ -73,6 +74,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 track.artist = artist;
                 track.title = title;
                 track.duration = duration;
+                if (cover != null) track.coverBig = cover;
             }
             return track;
         }
@@ -241,12 +243,12 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private void sendPending(JSONObject o) {
         if (role != REMOTE || peerId == null) return;
         final long s = o.optLong("s");
-        final boolean load = "load".equals(o.optString("c")), fy = "fy".equals(o.optString("t"));
-        if (load || fy) {
+        final String kind = kindOf(o);
+        if (kind != null) {
             final Iterator<java.util.Map.Entry<Long, JSONObject>> it = pendingCmds.entrySet().iterator();
             while (it.hasNext()) {
                 final JSONObject old = it.next().getValue();
-                if (load && "load".equals(old.optString("c")) || fy && "fy".equals(old.optString("t"))) {
+                if (kind.equals(kindOf(old))) {
                     journal("pending " + seqOf(old) + " replaced by s" + s);
                     it.remove();
                 }
@@ -260,6 +262,24 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         send(linkAccount, o, error -> {}); // its own resend, not the one-time retry
         AndroidUtilities.cancelRunOnUIThread(resendTick);
         AndroidUtilities.runOnUIThread(resendTick, RESEND_MS);
+    }
+
+    /** v2.0: commands of one kind replace each other while waiting: the host never gets an old move after a new one. */
+    private static String kindOf(JSONObject o) {
+        if ("fy".equals(o.optString("t"))) return "fy";
+        switch (o.optString("c")) {
+            case "load":
+            case "jump":
+            case "next":
+            case "prev":
+                return "move";
+            case "seek":
+                return "seek";
+            case "play":
+            case "pause":
+                return "play";
+        }
+        return null;
     }
 
     private final Runnable resendTick = new Runnable() {
@@ -442,12 +462,183 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     }
 
     public boolean isRemotePlaying() {
+        if (pendingSong != null) return pendingWantPlay;
         return remotePlaying;
     }
 
-    /** True while a next / prev / jump / seek waits for the state of the host that shows it done. */
+    /** v2.0: nothing waits any more (the chosen song shows at once, see isRemotePending); kept for old callers. */
     public boolean isRemoteBusy() {
-        return busySince != 0;
+        return false;
+    }
+
+    // v2.0: what the user chose on the remote shows at once (the song, a starting mark) until the host plays it. Nothing
+    // waits for the host: a new choice replaces the last one, and quick taps reach the host as one command.
+    private Song pendingSong;
+    private String pendingFromKey; // the song of the host when the choice was made
+    private long pendingSeq; // the "s" of the command that carries the newest choice (0: not sent yet)
+    private boolean pendingSent; // some command of this choice already went to the host
+    private long pendingStarted;
+    private boolean pendingLoad, pendingWantPlay = true;
+    private JSONArray pendingQueue; // a load: its list
+    private int pendingIndex = -1; // the place of the chosen song in pendingQueue (load) or in remoteQueue (jump)
+    private JSONObject unsentMove;
+    private long moveSentAt;
+    private long playSeq, playSeqAt, seekSeq, seekSeqAt, likeSeq, likeSeqAt; // play / pause / seek shown here before the host confirms
+    private static final long PENDING_MAX_MS = 30_000, MOVE_GAP_MS = 400, OPTIMISTIC_MS = 6000;
+
+    private final Runnable pendingTimeout = () -> {
+        if (pendingSong == null) return;
+        journal("chosen " + pendingSong.title + " not confirmed in " + PENDING_MAX_MS / 1000 + "s");
+        clearPending();
+        changed();
+    };
+    private final Runnable flushMove = this::sendMoveNow;
+
+    /** True from the moment a song is chosen on the remote until the host really plays it. */
+    public boolean isRemotePending() {
+        return pendingSong != null;
+    }
+
+    /** When the current choice was made (elapsedRealtime), for the animations. */
+    public long getPendingStarted() {
+        return pendingStarted;
+    }
+
+    /** The song the players of the remote show: the chosen one while it starts, else what the host plays. */
+    public Song getShownSong() {
+        return pendingSong != null ? pendingSong : getRemoteSong();
+    }
+
+    private void clearPending() {
+        pendingSong = null;
+        pendingFromKey = null;
+        pendingSeq = 0;
+        pendingSent = false;
+        pendingQueue = null;
+        pendingIndex = -1;
+        pendingLoad = false;
+        pendingWantPlay = true;
+        AndroidUtilities.cancelRunOnUIThread(pendingTimeout);
+    }
+
+    private void startPending(Song song, boolean load, JSONArray queue, int index) {
+        if (pendingSong == null) {
+            final Song now = getRemoteSong();
+            pendingFromKey = now != null ? now.track().key() : "";
+            pendingSent = false;
+        }
+        pendingSong = song;
+        pendingLoad = load;
+        pendingQueue = queue;
+        pendingIndex = index;
+        pendingSeq = 0;
+        pendingWantPlay = true;
+        pendingStarted = SystemClock.elapsedRealtime();
+        AndroidUtilities.cancelRunOnUIThread(pendingTimeout);
+        AndroidUtilities.runOnUIThread(pendingTimeout, PENDING_MAX_MS);
+    }
+
+    /** The newest move goes now, or once the last one had its moment: quick taps make one command, never a queue. */
+    private void queueMove(JSONObject o) {
+        unsentMove = o;
+        AndroidUtilities.cancelRunOnUIThread(flushMove);
+        final long wait = moveSentAt + MOVE_GAP_MS - SystemClock.elapsedRealtime();
+        if (wait <= 0) sendMoveNow();
+        else AndroidUtilities.runOnUIThread(flushMove, wait);
+    }
+
+    private void sendMoveNow() {
+        final JSONObject o = unsentMove;
+        unsentMove = null;
+        if (o == null || role != REMOTE) return;
+        try {
+            o.put("at", now(linkAccount));
+        } catch (Exception ignore) {
+        }
+        moveSentAt = SystemClock.elapsedRealtime();
+        if (pendingSong != null) {
+            pendingSeq = o.optLong("s");
+            pendingSent = true;
+        }
+        sendPending(o);
+    }
+
+    /** Next / previous: counted from the chosen song, so three quick taps go three songs on, at once. */
+    private void moveBy(int delta) {
+        if (pendingSong != null && pendingLoad && pendingQueue != null) {
+            final int i = Math.max(0, Math.min(pendingQueue.length() - 1, pendingIndex + delta));
+            if (i != pendingIndex) sendLoad(pendingQueue, i);
+            return;
+        }
+        final int base = pendingSong != null ? pendingIndex : remoteIndex;
+        if (base < 0 || base >= remoteQueue.size()) { // nothing to count from: the host moves by itself
+            final JSONObject o = command(linkAccount, "cmd", peerId);
+            try {
+                o.put("c", delta > 0 ? "next" : "prev");
+            } catch (Exception ignore) {
+            }
+            queueMove(o);
+            return;
+        }
+        if (delta < 0 && pendingSong == null && getRemotePositionMs() > 3000) { // as any player: the start of the song first
+            remoteCommand("seek", 0);
+            return;
+        }
+        final int i = Math.max(0, Math.min(remoteQueue.size() - 1, base + delta));
+        if (i != base) jumpTo(i);
+    }
+
+    private void jumpTo(int index) {
+        if (index < 0 || index >= remoteQueue.size()) return;
+        if (index == remoteIndex && pendingSong != null && !pendingSent) {
+            // back to the song that plays before anything went: nothing to tell the host
+            unsentMove = null;
+            AndroidUtilities.cancelRunOnUIThread(flushMove);
+            clearPending();
+            changed();
+            return;
+        }
+        startPending(remoteQueue.get(index), false, null, index);
+        final JSONObject o = command(linkAccount, "cmd", peerId);
+        try {
+            o.put("c", "jump");
+            o.put("i", index);
+        } catch (Exception ignore) {
+        }
+        queueMove(o);
+        changed();
+    }
+
+    private void sendLoad(JSONArray q, int index) {
+        startPending(songFrom(q.optJSONObject(index)), true, q, index);
+        final JSONObject o = command(linkAccount, "cmd", peerId);
+        try {
+            o.put("c", "load");
+            o.put("q", q);
+            o.put("i", index);
+            o.put("pos", 0);
+        } catch (Exception ignore) {
+        }
+        fit(o);
+        queueMove(o);
+        changed();
+    }
+
+    /** A state of the host: is the chosen song on? Done once the host plays it (or settled on another one). */
+    private void checkPending(long ack) {
+        if (pendingSong == null || pendingSeq <= 0 || ack < pendingSeq) return;
+        final Song now = getRemoteSong();
+        final String key = now != null ? now.track().key() : "";
+        final String want = pendingSong.track().key();
+        if (key.equals(want)) {
+            if (remotePlaying || !pendingWantPlay) {
+                journal("chosen " + pendingSong.title + " plays after " + (SystemClock.elapsedRealtime() - pendingStarted) + " ms");
+                clearPending();
+            }
+        } else if (!key.isEmpty() && !key.equals(pendingFromKey) && remotePlaying) {
+            journal("chosen " + pendingSong.title + ": the host plays " + (now != null ? now.title : "-") + " instead");
+            clearPending();
+        }
     }
 
     private long busySince; // the "at" of the command that waits, server seconds
@@ -464,6 +655,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The length of the song of the host; when the host did not know it, the length its queue gives for the song. */
     public int getRemoteDuration() {
+        if (pendingSong != null) return pendingSong.duration;
         if (remoteDuration > 0) return remoteDuration;
         final Song song = getRemoteSong();
         return song != null ? song.duration : 0;
@@ -471,12 +663,14 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The heart of the song of the host: it is in the account's saved music. */
     public boolean isRemoteLiked() {
+        if (pendingSong != null) return false;
         return remoteLiked;
     }
 
     /** The second the host is at now: the last one it told, and the time gone since then while it plays. */
     /** The same in milliseconds, running on smoothly between the states (for the seek lines). */
     public long getRemotePositionMs() {
+        if (pendingSong != null) return 0; // the chosen song has not started yet
         long ms = remotePosMs;
         if (remotePlaying) ms += remoteLagMs + Math.max(0, SystemClock.elapsedRealtime() - remoteLocalAt);
         final int duration = getRemoteDuration();
@@ -1010,6 +1204,16 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     // ===================================================================== Songs
 
+    /** v2.0: the cover shown here goes with the song that plays: the remote shows the same picture, not its own search. */
+    private static JSONObject withCover(JSONObject o, MessageObject message) {
+        try {
+            final String cover = MusicHub.getInstance(message.currentAccount).coverOf(message);
+            if (cover != null && cover.startsWith("https://") && cover.length() < 400) o.put("cv", cover);
+        } catch (Exception ignore) {
+        }
+        return o;
+    }
+
     private static JSONObject songOf(MessageObject message) {
         final JSONObject o = new JSONObject();
         try {
@@ -1051,6 +1255,8 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             s.artist = o.optString("a", "");
             s.title = o.optString("ti", "");
             s.duration = o.optInt("d");
+            final String cv = o.optString("cv", "");
+            if (cv.startsWith("https://")) s.cover = cv;
         }
         return s;
     }
@@ -1388,8 +1594,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
      */
     public static boolean playOnHost(ArrayList<MusicHub.Track> list, MusicHub.Track track) {
         if (instance == null || instance.role != REMOTE || track == null) return false;
-        final Song now = instance.getRemoteSong();
+        final Song now = instance.getShownSong();
         if (now != null && now.track().key().equals(track.key())) {
+            if (instance.pendingSong != null) return true; // it is starting already
             instance.remoteCommand(instance.remotePlaying ? "pause" : "play", 0);
             return true;
         }
@@ -1443,20 +1650,8 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     }
 
     private void loadOnHost(JSONArray q, int index) {
-        final JSONObject o = command(linkAccount, "cmd", peerId);
-        try {
-            o.put("c", "load");
-            o.put("q", q);
-            o.put("i", index);
-            o.put("pos", 0);
-        } catch (Exception ignore) {
-        }
-        fit(o);
-        busySince = o.optLong("at"); // the buttons wait for the state with the new queue
-        AndroidUtilities.cancelRunOnUIThread(unbusy);
-        AndroidUtilities.runOnUIThread(unbusy, BUSY_MS);
-        sendPending(o);
-        changed();
+        if (q == null || index < 0 || index >= q.length()) return;
+        sendLoad(q, index);
     }
 
     // ===================================================================== Remote
@@ -1537,15 +1732,24 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             }
         }
         journal("state s" + seq + " applied i" + o.optInt("i") + " qk " + o.optString("qk", "-") + (q != null ? " q" + q.length() : "") + " now " + match);
-        remotePosMs = Math.round(o.optDouble("pos", 0) * 1000); // fractional seconds since v1.2
+        // v2.0: a play / pause / seek of this device stays shown until the host says it applied it (ack): an older state
+        // made before it must not jump the button or the line back
+        final long ack = o.optLong("ack");
+        final long nowLocal = SystemClock.elapsedRealtime();
+        final boolean keepPlay = playSeq > 0 && ack < playSeq && nowLocal - playSeqAt < OPTIMISTIC_MS;
+        final boolean keepPos = keepPlay || seekSeq > 0 && ack < seekSeq && nowLocal - seekSeqAt < OPTIMISTIC_MS;
         remoteDuration = o.optInt("dur");
-        remotePlaying = o.optBoolean("play");
-        remoteLiked = o.optBoolean("lk");
+        if (!keepPlay) remotePlaying = o.optBoolean("play");
+        // the heart of this device stays until the host applied it: an older state must not flip it back
+        if (!(likeSeq > 0 && ack < likeSeq && nowLocal - likeSeqAt < OPTIMISTIC_MS)) remoteLiked = o.optBoolean("lk");
         remoteAt = o.optLong("at");
-        // the position runs on from the moment the host made the state: its milliseconds when it sent them
-        final long madeMs = o.has("atms") ? o.optLong("atms") : remoteAt * 1000L;
-        remoteLocalAt = SystemClock.elapsedRealtime();
-        remoteLagMs = Math.max(0, Math.min(MAX_SKEW * 1000L, ConnectionsManager.getInstance(linkAccount).getCurrentTimeMillis() - madeMs));
+        if (!keepPos) {
+            remotePosMs = Math.round(o.optDouble("pos", 0) * 1000); // fractional seconds since v1.2
+            // the position runs on from the moment the host made the state: its milliseconds when it sent them
+            final long madeMs = o.has("atms") ? o.optLong("atms") : remoteAt * 1000L;
+            remoteLocalAt = nowLocal;
+            remoteLagMs = Math.max(0, Math.min(MAX_SKEW * 1000L, ConnectionsManager.getInstance(linkAccount).getCurrentTimeMillis() - madeMs));
+        }
         rememberQueue(o);
         // v1.4: a song the host started counts in our history, as if it played here ("fy" in a state is ignored)
         final Song current = getRemoteSong();
@@ -1556,9 +1760,11 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 MusicHub.getInstance(linkAccount).recordPlayedElsewhere(current.track());
             }
         }
-        if (busySince != 0 && remoteAt >= busySince) {
-            busySince = 0;
-            AndroidUtilities.cancelRunOnUIThread(unbusy);
+        final boolean wasPending = pendingSong != null, wantedPlay = pendingWantPlay;
+        checkPending(ack);
+        if (wasPending && pendingSong == null && !wantedPlay && remotePlaying) {
+            // paused while it was starting: the host pauses it now that it plays
+            remoteCommand("pause", 0);
         }
         changed();
     }
@@ -1566,17 +1772,40 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     /** A button of the remote sheet: play, pause, next, prev, seek (value: seconds) or jump (value: place in the queue). */
     public void remoteCommand(String what, int value) {
         if (role != REMOTE) return;
-        final boolean moves = !"play".equals(what) && !"pause".equals(what) && !"like".equals(what);
-        if (moves && busySince != 0) return; // the last one is not done yet
+        switch (what) {
+            case "next":
+                moveBy(1);
+                return;
+            case "prev":
+                moveBy(-1);
+                return;
+            case "jump":
+                jumpTo(value);
+                return;
+        }
+        if (pendingSong != null) {
+            // the chosen song is still starting: play / pause is remembered for it, a seek or a heart waits for it
+            if ("play".equals(what) || "pause".equals(what)) {
+                pendingWantPlay = "play".equals(what);
+                changed();
+            }
+            return;
+        }
+        final boolean moves = "seek".equals(what);
         final JSONObject o = command(linkAccount, "cmd", peerId);
         try {
             o.put("c", what);
-            if ("seek".equals(what)) o.put("v", value);
+            // v2.0: the value goes in "val"; "v" is the version of the protocol (a heart off or a seek at 0 put there made
+            // the other side drop the command as one of an old version)
+            if ("seek".equals(what) || "like".equals(what)) o.put("val", value);
             if ("jump".equals(what)) o.put("i", value);
-            if ("like".equals(what)) o.put("v", value);
         } catch (Exception ignore) {
         }
-        if ("like".equals(what)) remoteLiked = value != 0; // the heart answers at once, the state confirms it
+        if ("like".equals(what)) { // the heart answers at once, the state confirms it
+            remoteLiked = value != 0;
+            likeSeq = o.optLong("s");
+            likeSeqAt = SystemClock.elapsedRealtime();
+        }
         // the sheet shows it at once, the state of the host comes a moment later
         if ("play".equals(what) || "pause".equals(what)) {
             remotePosMs = getRemotePositionMs();
@@ -1585,11 +1814,17 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             remoteLagMs = 0;
             remotePlaying = "play".equals(what);
         }
+        if ("play".equals(what) || "pause".equals(what)) {
+            playSeq = o.optLong("s");
+            playSeqAt = SystemClock.elapsedRealtime();
+        }
         if (moves) {
-            // nothing moves here until the host says where it is: the old song stays shown, the buttons wait
-            busySince = o.optLong("at");
-            AndroidUtilities.cancelRunOnUIThread(unbusy);
-            AndroidUtilities.runOnUIThread(unbusy, BUSY_MS);
+            // the line moves here at once; the states made before the host applied it do not move it back
+            remotePosMs = Math.max(0, value) * 1000L;
+            remoteLocalAt = SystemClock.elapsedRealtime();
+            remoteLagMs = 0;
+            seekSeq = o.optLong("s");
+            seekSeqAt = remoteLocalAt;
         }
         sendPending(o);
         changed();
@@ -1652,6 +1887,11 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         lostAsked = false;
         busySince = 0;
         AndroidUtilities.cancelRunOnUIThread(unbusy);
+        clearPending();
+        unsentMove = null;
+        AndroidUtilities.cancelRunOnUIThread(flushMove);
+        playSeq = seekSeq = likeSeq = 0;
+        AndroidUtilities.cancelRunOnUIThread(bufferWatch);
         peerId = null;
         peerName = null;
         remoteQueue.clear();
@@ -1896,8 +2136,26 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private void scheduleState() {
         if (role != HOST) return;
         AndroidUtilities.cancelRunOnUIThread(stateSoon);
-        AndroidUtilities.runOnUIThread(stateSoon, STATE_DELAY_MS);
+        // through our server a state costs nothing: it goes almost at once (the events of one change still make one)
+        final boolean viaRelay = relayUsable() && peerId != null && relayOnline.contains(peerId);
+        AndroidUtilities.runOnUIThread(stateSoon, viaRelay ? STATE_DELAY_RELAY_MS : STATE_DELAY_MS);
     }
+
+    private static final long STATE_DELAY_RELAY_MS = 150;
+
+    // v2.0: a state went while the song was still loading: the moment the sound starts, the remote is told
+    private final Runnable bufferWatch = new Runnable() {
+        @Override
+        public void run() {
+            AndroidUtilities.cancelRunOnUIThread(this);
+            if (role != HOST) return;
+            if (isMusicPlaying() && MediaController.getInstance().isBuffering()) {
+                AndroidUtilities.runOnUIThread(this, 250);
+            } else {
+                scheduleState();
+            }
+        }
+    };
 
     // One state in flight at a time; what changes meanwhile goes in the next one, made when the last is done. A failed one
     // (FLOOD_WAIT_X, too many scheduled, anything) is made anew after X s (or 3 s): the newest state is never dropped.
@@ -1966,7 +2224,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             final StringBuilder key = new StringBuilder();
             for (MessageObject m : order) key.append(keyOf(m)).append(',');
             final String queueKey = key.toString();
-            o.put("now", playing != null ? songOf(playing) : JSONObject.NULL); // v1.5: always what plays
+            o.put("now", playing != null ? withCover(songOf(playing), playing) : JSONObject.NULL); // v1.5: always what plays
             // v1.6: the key of the "For you" shown here (the remote's once it came, else our own)
             o.put("ack", peerAck); // v1.7: the newest cmd / fy / cast of the remote applied here
             o.put("fyk", forYouListKey(hostForYouTarget != null ? hostForYouTarget : MusicHub.getInstance(linkAccount).forYou));
@@ -2034,8 +2292,19 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         o.put("pos", Math.round(pos * 10) / 10.0);
         o.put("atms", ConnectionsManager.getInstance(linkAccount).getCurrentTimeMillis());
         o.put("dur", Math.max(0, duration));
-        o.put("play", isMusicPlaying());
+        final boolean starting = isMusicPlaying() && MediaController.getInstance().isBuffering();
+        o.put("play", isMusicPlaying() && !starting); // v2.0: the remote's seconds run only when the sound does
+        if (starting) {
+            o.put("buf", true);
+            AndroidUtilities.cancelRunOnUIThread(bufferWatch);
+            AndroidUtilities.runOnUIThread(bufferWatch, 250);
+        }
         o.put("lk", liked);
+    }
+
+    /** The value of a seek / like: "val" since v2.0 ("v" is the version of the protocol, old senders overwrote it). */
+    private static int valueOf(JSONObject o) {
+        return o.has("val") ? o.optInt("val") : o.optInt("v");
     }
 
     private void onCmd(JSONObject o) {
@@ -2056,7 +2325,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 break;
             case "seek":
                 if (playing != null && playing.getDuration() > 0) {
-                    controller.seekToProgress(playing, (float) Math.max(0, Math.min(1, o.optInt("v") / playing.getDuration())));
+                    controller.seekToProgress(playing, (float) Math.max(0, Math.min(1, valueOf(o) / playing.getDuration())));
                 }
                 break;
             case "jump":
@@ -2066,7 +2335,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 // the same as the heart here: the song goes to the saved music or out of it; the state tells the new heart
                 if (playing != null && MusicHub.isSongMessage(playing)) {
                     final MusicHub hub = MusicHub.getInstance(playing.currentAccount);
-                    final boolean want = o.optInt("v") != 0;
+                    final boolean want = valueOf(o) != 0;
                     if (hub.isFavorite(playing) != want) hub.setFavorite(playing, want);
                 }
                 break;

@@ -14,7 +14,7 @@
     <Product>TGMusic</Product>
     <AssemblyTitle>Установка TGMusic</AssemblyTitle>
     <!-- Своя версия и свой репозиторий (не TG Check 2.x из Directory.Build.props). -->
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <UpdateRepo>olegabdhse/TGMusic</UpdateRepo>
     <Company>TGMusic</Company>
     <Copyright>TGMusic</Copyright>

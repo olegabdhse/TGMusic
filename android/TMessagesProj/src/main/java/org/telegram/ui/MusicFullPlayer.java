@@ -14,6 +14,7 @@ import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -24,13 +25,16 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -62,6 +66,7 @@ import org.telegram.messenger.TgLang;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.Components.AudioPlayerAlert;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.PlayPauseDrawable;
 
@@ -77,10 +82,16 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
 
     /** Opens the page over everything for the song that plays now (nothing when no music plays). */
     public static void show(Context context) {
+        show(context, null);
+    }
+
+    /** from: the small cover it was opened from; the big one comes out of it and goes back into it. */
+    public static void show(Context context, View from) {
         final MessageObject playing = MediaController.getInstance().getPlayingMessageObject();
         if (context == null || (playing == null || !playing.isMusic()) && !remote()) return; // a remote shows the song of its host
         if (current != null && current.isShowing()) return;
         current = new MusicFullPlayer(context);
+        current.source = from != null ? new WeakReference<>(from) : null;
         try {
             current.show();
         } catch (Exception e) {
@@ -110,6 +121,11 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     private MusicHub.Track track;
     private boolean lyricsOpen, closing, colorsTaken;
     private int lastSecond = -1;
+    private WeakReference<View> source;
+    private LinearLayout content;
+    private FrameLayout middle, coverBox, smallBox;
+    private LinearLayout smallRow;
+    private View coverFrame;
 
     private MusicFullPlayer(Context context) {
         super(context, R.style.TransparentDialog);
@@ -118,7 +134,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         backdrop = new Backdrop(context);
         page.addView(backdrop, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        final LinearLayout content = new LinearLayout(context);
+        content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         page.addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         ViewCompat.setOnApplyWindowInsetsListener(page, (v, insets) -> {
@@ -164,7 +180,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         castRow.addView(castAction, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 10, 0, 0, 0));
 
         // ---- the middle: the cover, or the words
-        final FrameLayout middle = new FrameLayout(context);
+        middle = new FrameLayout(context);
         content.addView(middle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
         coverPage = new LinearLayout(context);
@@ -175,14 +191,19 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         coverPage.addView(forYouStrip, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 0, 20, 14));
 
         final SquareFrame coverFrame = new SquareFrame(context);
+        this.coverFrame = coverFrame;
         coverPage.addView(coverFrame, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
-        final FrameLayout coverBox = new FrameLayout(context);
+        coverBox = new FrameLayout(context);
         MusicActivity.roundCorners(coverBox, dp(14));
         if (Build.VERSION.SDK_INT >= 21) coverBox.setElevation(dp(10));
         coverFrame.addView(coverBox);
         coverBox.addView(MusicActivity.coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         cover = new BackupImageView(context);
         coverBox.addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        // the chosen song starts on the other device: the mark over the cover until it plays there
+        starting = new org.telegram.ui.Components.CastStartingView(context);
+        starting.setRadius(dp(14));
+        coverBox.addView(starting, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         // the colors of the page come from the cover, a sharp one or its small picture
         cover.getImageReceiver().setDelegate((receiver, set, thumb, memCache) -> {
             if (set && receiver.getBitmap() != null) takeColors(receiver.getBitmap(), thumb);
@@ -198,17 +219,21 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         lyricsPage.setVisibility(View.GONE);
         middle.addView(lyricsPage, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        final LinearLayout smallRow = new LinearLayout(context);
+        smallRow = new LinearLayout(context);
+        smallRow.setClipChildren(false); // the cover flies in from the big one
         smallRow.setOrientation(LinearLayout.HORIZONTAL);
         smallRow.setGravity(Gravity.CENTER_VERTICAL);
         smallRow.setOnClickListener(v -> setLyricsOpen(false));
         lyricsPage.addView(smallRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24, 4, 24, 8));
-        final FrameLayout smallBox = new FrameLayout(context);
+        smallBox = new FrameLayout(context);
         MusicActivity.roundCorners(smallBox, dp(8));
         smallRow.addView(smallBox, LayoutHelper.createLinear(48, 48));
         smallBox.addView(MusicActivity.coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         smallCover = new BackupImageView(context);
         smallBox.addView(smallCover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        smallStarting = new org.telegram.ui.Components.CastStartingView(context);
+        smallStarting.setRadius(dp(8));
+        smallBox.addView(smallStarting, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         final LinearLayout smallTexts = new LinearLayout(context);
         smallTexts.setOrientation(LinearLayout.VERTICAL);
         smallRow.addView(smallTexts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 12, 0, 0, 0));
@@ -312,6 +337,10 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         lyricsButton.setOnClickListener(v -> setLyricsOpen(!lyricsOpen));
         content.addView(lyricsButton, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 6, 0, 18));
         updateLyricsButton();
+        for (ViewGroup group : new ViewGroup[]{content, middle, coverPage, coverFrame, lyricsPage}) {
+            group.setClipChildren(false);
+            group.setClipToPadding(false);
+        }
     }
 
     private static void addButton(LinearLayout row, View button, int size) {
@@ -372,9 +401,11 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         forYouStrip.onMusicChanged();
         bind();
 
-        // comes up from below
-        page.setTranslationY(AndroidUtilities.displaySize.y);
-        page.animate().translationY(0).setDuration(280).setInterpolator(new DecelerateInterpolator(2f)).start();
+        // the cover comes out of the small one it was opened from, the rest comes in row by row (as the news do)
+        backdrop.setAlpha(0f);
+        for (View part : parts(false)) part.setAlpha(0f);
+        coverBox.setAlpha(0f);
+        onNextDraw(page, this::animateOpen);
         page.post(ticker);
     }
 
@@ -388,6 +419,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         if (closing) return;
         closing = true;
         page.removeCallbacks(ticker);
+        if (animateClose()) return;
         page.animate().translationY(Math.max(page.getHeight(), dp(400))).setDuration(220)
                 .setInterpolator(new DecelerateInterpolator()).withEndAction(this::close).start();
     }
@@ -434,7 +466,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         final int role = cast.getRole();
         castRow.setVisibility(role == MusicCast.IDLE ? View.GONE : View.VISIBLE);
         if (role == MusicCast.REMOTE) {
-            castText.setText(TgLang.tr("Играет на %1", cast.getPeerName()));
+            castText.setText(TgLang.tr(cast.isRemotePending() ? "Включается на %1" : "Играет на %1", cast.getPeerName()));
             castAction.setVisibility(View.GONE);
         } else if (role == MusicCast.HOST) {
             castText.setText(TgLang.tr("Управляет %1", cast.getPeerName()));
@@ -571,10 +603,17 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
 
     // While this device is the remote of another one: the song of the host, its words, and the buttons control it.
     private String shownRemote;
+    private org.telegram.ui.Components.CastStartingView starting, smallStarting;
 
     private void bindRemote() {
         final MusicCast cast = MusicCast.getInstance();
-        final MusicCast.Song song = cast.getRemoteSong();
+        // the chosen song shows at once, with the starting mark, until it plays on the other device
+        final MusicCast.Song song = cast.getShownSong();
+        final boolean pending = cast.isRemotePending();
+        starting.setStarting(pending, true);
+        smallStarting.setStarting(pending, true);
+        seekLine.setStarting(pending ? cast.getPendingStarted() : 0);
+        castText.setText(pending ? TgLang.tr("Включается на %1", cast.getPeerName()) : TgLang.tr("Играет на %1", cast.getPeerName()));
         final MusicHub hub = hub();
         final String known = song != null ? hub.coverFor(song.track()) : null;
         final String key = song != null ? song.artist + "|" + song.title + "|" + known : "";
@@ -582,10 +621,12 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         if (!key.equals(shownRemote)) {
             final boolean sameSong = shownRemote != null && song != null && shownRemote.startsWith(song.artist + "|" + song.title + "|");
             shownRemote = key;
-            title.setText(song != null ? song.title : "…");
-            artist.setText(song != null ? song.artist : "");
-            smallTitle.setText(title.getText());
-            smallArtist.setText(artist.getText());
+            if (!sameSong) {
+                org.telegram.ui.Components.CastStartingView.swapText(title, song != null ? song.title : "…", true);
+                org.telegram.ui.Components.CastStartingView.swapText(artist, song != null ? song.artist : "", true);
+                smallTitle.setText(song != null ? song.title : "…");
+                smallArtist.setText(song != null ? song.artist : "");
+            }
             colorsTaken = false;
             if (!TextUtils.isEmpty(known)) {
                 cover.setImage(ImageLocation.getForPath(known), null, null, null, null, 0, 1, null);
@@ -607,9 +648,8 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         heart.setFilled(cast.isRemoteLiked());
         heart.setColor(cast.isRemoteLiked() ? LIKED : 0xFFFFFFFF);
         nextButton.setVisibility(View.VISIBLE);
-        final float locked = cast.isRemoteBusy() ? 0.35f : 1f; // until the host confirms the last command
-        nextButton.setAlpha(locked);
-        if (previousButton != null) previousButton.setAlpha(locked);
+        nextButton.setAlpha(1f); // never waits: a new choice replaces the last one
+        if (previousButton != null) previousButton.setAlpha(1f);
         tick();
     }
 
@@ -620,6 +660,15 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         }
         if (shownRemote != null) {
             shownRemote = null;
+            starting.setStarting(false, false);
+            smallStarting.setStarting(false, false);
+            seekLine.setStarting(0);
+            title.animate().cancel();
+            artist.animate().cancel();
+            title.setAlpha(1f);
+            title.setTranslationY(0);
+            artist.setAlpha(1f);
+            artist.setTranslationY(0);
             heart.setVisibility(View.VISIBLE);
             nextButton.setAlpha(1f);
             if (previousButton != null) previousButton.setAlpha(1f);
@@ -757,19 +806,181 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         lyricsButton.setText(lyricsOpen ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"));
     }
 
+    // The words open: the big cover goes into the small one above them, the words come in from below; and back.
     private void setLyricsOpen(boolean open) {
         if (lyricsOpen == open) return;
         lyricsOpen = open;
-        updateLyricsButton();
+        org.telegram.ui.Components.CastStartingView.swapText(lyricsButton, open ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"), true);
         final View in = open ? lyricsPage : coverPage;
         final View out = open ? coverPage : lyricsPage;
         out.animate().cancel();
         in.animate().cancel();
-        out.animate().alpha(0f).setDuration(180).withEndAction(() -> out.setVisibility(View.GONE)).start();
         in.setVisibility(View.VISIBLE);
-        in.setAlpha(0f);
-        in.animate().alpha(1f).setDuration(220).start();
+        in.setAlpha(1f);
+        in.setScaleX(1f);
+        in.setScaleY(1f);
+        final View flying = open ? smallBox : coverBox;
+        final View from = open ? coverBox : smallBox;
+        final ArrayList<View> coming = open ? lyricsParts() : coverParts();
+        for (View part : coming) part.setAlpha(0f);
+        flying.setAlpha(0f);
         if (open) lyricsView.jumpToSung();
+        onNextDraw(page, () -> {
+            final RectF a = new RectF(), b = new RectF();
+            flying.setAlpha(1f);
+            if (rectOf(from, a) && rectOf(flying, b)) {
+                fly(flying, a, b, 420);
+            }
+            out.setPivotX(out.getWidth() / 2f);
+            out.setPivotY(out.getHeight() / 3f);
+            out.animate().alpha(0f).scaleX(.96f).scaleY(.96f).setDuration(220).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .withEndAction(() -> {
+                    out.setVisibility(View.GONE);
+                    out.setScaleX(1f);
+                    out.setScaleY(1f);
+                }).start();
+            cascade(coming, 40);
+        });
+    }
+
+    // ===================================================================== Opening and closing
+
+    private static final int CASCADE_SHIFT = 24, CASCADE_STEP = 40, CASCADE_MS = 360;
+
+    private void animateOpen() {
+        final RectF from = new RectF(), to = new RectF();
+        final View src = source != null ? source.get() : null;
+        coverBox.setAlpha(1f);
+        if (rectOf(src, from) && rectOf(coverBox, to)) {
+            backdrop.animate().alpha(1f).setDuration(320).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            fly(coverBox, from, to, 460);
+            cascade(parts(false), 60);
+        } else {
+            // opened from a chat: the page comes up from below
+            backdrop.setAlpha(1f);
+            page.setTranslationY(AndroidUtilities.displaySize.y);
+            page.animate().translationY(0).setDuration(380).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            cascade(parts(false), 80);
+        }
+    }
+
+    // Closed with the button or back (not dragged down): the cover goes back into the small one it came out of.
+    private boolean animateClose() {
+        final View src = source != null ? source.get() : null;
+        final RectF from = new RectF(), to = new RectF();
+        if (page.getTranslationY() != 0 || !rectOf(src, to)) return false;
+        final View flying = lyricsOpen ? smallBox : coverBox;
+        if (!rectOf(flying, from)) return false;
+        for (View part : parts(true)) {
+            if (part == flying || part == smallRow && lyricsOpen) continue;
+            part.animate().cancel();
+            part.animate().alpha(0f).translationY(dp(12)).setStartDelay(0).setDuration(160).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+        }
+        if (lyricsOpen) {
+            for (View part : lyricsParts()) {
+                if (part != smallBox) part.animate().alpha(0f).setDuration(160).start();
+            }
+        }
+        backdrop.animate().alpha(0f).setDuration(300).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+        flying.setPivotX(0);
+        flying.setPivotY(0);
+        flying.animate().cancel();
+        flying.animate()
+            .translationX(flying.getTranslationX() + to.left - from.left)
+            .translationY(flying.getTranslationY() + to.top - from.top)
+            .scaleX(flying.getScaleX() * to.width() / Math.max(1f, from.width()))
+            .scaleY(flying.getScaleY() * to.height() / Math.max(1f, from.height()))
+            .setStartDelay(0).setDuration(340).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+            .withEndAction(this::close).start();
+        return true;
+    }
+
+    // The parts of the page that come in one after another: everything but the cover (and, with all, the words too).
+    private ArrayList<View> parts(boolean all) {
+        final ArrayList<View> result = new ArrayList<>();
+        for (int i = 0; i < content.getChildCount(); i++) {
+            final View child = content.getChildAt(i);
+            if (child != middle && child.getVisibility() == View.VISIBLE) result.add(child);
+        }
+        if (all || !lyricsOpen) result.addAll(coverParts());
+        if (all && lyricsOpen) result.addAll(lyricsParts());
+        return result;
+    }
+
+    private ArrayList<View> coverParts() {
+        final ArrayList<View> result = new ArrayList<>();
+        for (int i = 0; i < coverPage.getChildCount(); i++) {
+            final View child = coverPage.getChildAt(i);
+            if (child != coverFrame && child.getVisibility() == View.VISIBLE) result.add(child);
+        }
+        return result;
+    }
+
+    private ArrayList<View> lyricsParts() {
+        final ArrayList<View> result = new ArrayList<>();
+        for (int i = 0; i < smallRow.getChildCount(); i++) {
+            final View child = smallRow.getChildAt(i);
+            if (child != smallBox) result.add(child);
+        }
+        for (int i = 0; i < lyricsPage.getChildCount(); i++) {
+            final View child = lyricsPage.getChildAt(i);
+            if (child != smallRow) result.add(child);
+        }
+        return result;
+    }
+
+    private static void cascade(ArrayList<View> views, long delay) {
+        final ArrayList<View> sorted = new ArrayList<>(views);
+        final int[] place = new int[2];
+        final java.util.HashMap<View, Integer> tops = new java.util.HashMap<>();
+        for (View v : sorted) {
+            v.getLocationOnScreen(place);
+            tops.put(v, place[1]);
+        }
+        Collections.sort(sorted, (a, b) -> Integer.compare(tops.get(a), tops.get(b)));
+        for (int i = 0; i < sorted.size(); i++) {
+            final View v = sorted.get(i);
+            v.animate().cancel();
+            v.setAlpha(0f);
+            v.setTranslationY(dp(CASCADE_SHIFT));
+            v.animate().alpha(1f).translationY(0).setStartDelay(delay + i * (long) CASCADE_STEP).setDuration(CASCADE_MS)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+        }
+    }
+
+    // The view starts over the rectangle "from" and comes to its own place.
+    private static void fly(View view, RectF from, RectF to, long duration) {
+        view.animate().cancel();
+        view.setPivotX(0);
+        view.setPivotY(0);
+        view.setScaleX(from.width() / Math.max(1f, to.width()));
+        view.setScaleY(from.height() / Math.max(1f, to.height()));
+        view.setTranslationX(from.left - to.left);
+        view.setTranslationY(from.top - to.top);
+        view.animate().scaleX(1f).scaleY(1f).translationX(0).translationY(0).setStartDelay(0).setDuration(duration)
+            .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+    }
+
+    // Where the view is on the screen now, as drawn (its own moves not counted).
+    private static boolean rectOf(View view, RectF out) {
+        if (view == null || !view.isAttachedToWindow() || !view.isShown() || view.getWidth() == 0) return false;
+        final int[] place = new int[2];
+        view.getLocationOnScreen(place);
+        final float x = place[0] - view.getTranslationX(), y = place[1] - view.getTranslationY();
+        out.set(x, y, x + view.getWidth(), y + view.getHeight());
+        return true;
+    }
+
+    private static void onNextDraw(View view, Runnable action) {
+        view.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                view.getViewTreeObserver().removeOnPreDrawListener(this);
+                action.run();
+                return true;
+            }
+        });
+        view.invalidate();
     }
 
     // ===================================================================== The colors of the cover
@@ -1060,6 +1271,13 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float progress;
         boolean dragging;
+        private long startingSince; // the chosen song starts on the other device: a light runs along the line
+
+        void setStarting(long since) {
+            if (startingSince == since) return;
+            startingSince = since;
+            invalidate();
+        }
 
         SeekLine(Context context) {
             super(context);
@@ -1111,6 +1329,11 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
             final float width = getWidth() - pad * 2;
             paint.setColor(0x40FFFFFF);
             canvas.drawRoundRect(pad, cy - r, pad + width, cy + r, r, r, paint);
+            if (startingSince != 0 && !dragging) {
+                org.telegram.ui.Components.CastStartingView.drawStartingLine(canvas, pad, cy - r, pad + width, cy + r, 0xFFFFFFFF, startingSince);
+                postInvalidateOnAnimation();
+                return;
+            }
             paint.setColor(0xFFFFFFFF);
             final float x = pad + width * progress;
             if (x > pad) canvas.drawRoundRect(pad, cy - r, x, cy + r, r, r, paint);

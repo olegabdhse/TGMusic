@@ -245,6 +245,7 @@ struct IncomingSong {
 	QString performer;
 	QString title;
 	int duration = 0;
+	QString cover; // v2.0: the address of the cover the host shows.
 };
 
 [[nodiscard]] PeerId PeerFromDialogId(qint64 c) {
@@ -256,6 +257,15 @@ struct IncomingSong {
 		return peerFromChat(ChatId(BareId(-c)));
 	}
 	return PeerId();
+}
+
+// The value of a seek / like: "val" since v2.0. "v" is the version of the
+// protocol: a value put there was overwritten by it (or dropped the
+// command as one of an old version).
+[[nodiscard]] double CommandValue(const QJsonObject &c) {
+	return c.contains(u"val"_q)
+		? c.value(u"val"_q).toDouble()
+		: c.value(u"v"_q).toDouble();
 }
 
 [[nodiscard]] IncomingSong SongFromJson(const QJsonObject &song) {
@@ -273,6 +283,10 @@ struct IncomingSong {
 	result.performer = song.value(u"a"_q).toString();
 	result.title = song.value(u"ti"_q).toString();
 	result.duration = int(song.value(u"d"_q).toDouble());
+	const auto cover = song.value(u"cv"_q).toString();
+	if (cover.startsWith(u"https://"_q)) {
+		result.cover = cover;
+	}
 	return result;
 }
 
@@ -320,6 +334,7 @@ struct IncomingSong {
 		.performer = song.performer,
 		.title = song.title,
 		.duration = song.duration,
+		.cover = song.cover,
 	};
 }
 
@@ -382,6 +397,15 @@ void CastLog(const QString &text) {
 	if (const auto cached = MusicCovers::Cached(song.performer, song.title)
 		; !cached.isNull()) {
 		return cached;
+	}
+	// v2.0: the host told the cover it shows: the same picture here, not
+	// a search of our own that may find another one (or none).
+	if (!song.cover.isEmpty()) {
+		const auto image = MusicCovers::GetByUrl(song.cover);
+		if (!image.isNull()) {
+			MusicCovers::Remember(song.performer, song.title, image);
+		}
+		return image;
 	}
 	return MusicCovers::GetByName(song.performer, song.title);
 }
@@ -862,6 +886,11 @@ Manager::Manager(not_null<Main::Session*> session)
 		sendForYou();
 	});
 	watchPlayer();
+	MusicCastStartingChanges() | rpl::on_next([=] {
+		if (_mode == Mode::Host) {
+			scheduleState();
+		}
+	}, _lifetime);
 	MusicCastQueueChanges() | rpl::on_next([=] {
 		if (_mode == Mode::Host) {
 			scheduleState();
@@ -2078,7 +2107,7 @@ void Manager::handleCommand(const QString &from, const QJsonObject &c) {
 	} else if (what == u"seek"_q) {
 		MusicCastSeek(
 			_session,
-			crl::time(c.value(u"v"_q).toDouble() * 1000));
+			crl::time(CommandValue(c) * 1000));
 	} else if (what == u"jump"_q) {
 		MusicCastJump(_session, c.value(u"i"_q).toInt() + _sentOffset);
 	} else if (what == u"sync"_q) {
@@ -2091,7 +2120,7 @@ void Manager::handleCommand(const QString &from, const QJsonObject &c) {
 		const auto active = state.id
 			&& !Media::Player::IsStoppedOrStopping(state.state);
 		if (const auto document = active ? state.id.audio() : nullptr) {
-			const auto want = (c.value(u"v"_q).toInt() != 0);
+			const auto want = (CommandValue(c) != 0.);
 			auto &saved = _session->data().savedMusic();
 			if (want && !saved.has(document)) {
 				saved.save(document, Data::FileOrigin(state.id.contextId()));
@@ -2311,6 +2340,9 @@ void Manager::sendState() {
 		u"dur"_q,
 		qint64((std::max(duration, crl::time(0)) + 500) / 1000));
 	command.insert(u"play"_q, now.playing);
+	if (now.starting) {
+		command.insert(u"buf"_q, true);
+	}
 	command.insert(u"atms"_q, SyncedMs());
 	// v1.6: the key of the "For you" shown here (the remote's list).
 	command.insert(u"fyk"_q, ForYouKey(_hostForYou));
@@ -2670,7 +2702,7 @@ void Manager::command(const QString &c, double value) {
 		{ u"c"_q, c },
 	};
 	if (c == u"seek"_q) {
-		command.insert(u"v"_q, qint64(value));
+		command.insert(u"val"_q, qint64(value)); // v2.0: "v" is the version
 		_remote.position = value;
 		_remote.at = _remote.receivedAt = base::unixtime::now();
 		_remote.atMs = _remote.receivedMs = 0;
@@ -2699,7 +2731,7 @@ void Manager::like(bool liked) {
 		{ u"t"_q, u"cmd"_q },
 		{ u"to"_q, _linkId },
 		{ u"c"_q, u"like"_q },
-		{ u"v"_q, liked ? 1 : 0 },
+		{ u"val"_q, liked ? 1 : 0 }, // v2.0: "v" is the version
 	});
 	_remote.liked = liked;
 	changed();

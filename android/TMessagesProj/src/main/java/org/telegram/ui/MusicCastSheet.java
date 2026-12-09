@@ -169,7 +169,7 @@ public class MusicCastSheet extends BottomSheet implements MusicCast.Listener, M
         final int role = cast.getRole();
         b.append(role).append('|').append(cast.getPeerName()).append('|');
         if (role == MusicCast.REMOTE) {
-            final MusicCast.Song now = cast.getRemoteSong();
+            final MusicCast.Song now = cast.getShownSong();
             b.append(cast.getRemoteIndex()).append('|').append(cast.isRemoteBusy()).append('|').append(cast.isRemotePlaying())
                     .append('|').append(now != null ? now.artist + "|" + now.title : "-");
             for (MusicCast.Song song : cast.remoteQueue) b.append(';').append(song.artist).append('|').append(song.title);
@@ -274,7 +274,7 @@ public class MusicCastSheet extends BottomSheet implements MusicCast.Listener, M
         header.addView(title(TgLang.tr("Играет на %1", cast.getPeerName())));
         final boolean busy = cast.isRemoteBusy();
         final int index = cast.getRemoteIndex();
-        final MusicCast.Song song = cast.getRemoteSong(); // v1.5: what the host says plays, not only the place in the list
+        final MusicCast.Song song = cast.getShownSong(); // v1.5: what the host says plays, not only the place in the list
 
         final LinearLayout now = new LinearLayout(getContext());
         now.setOrientation(LinearLayout.HORIZONTAL);

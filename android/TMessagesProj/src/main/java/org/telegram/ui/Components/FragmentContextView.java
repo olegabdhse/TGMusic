@@ -1450,6 +1450,7 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
     private String lastCastKey;
     private final org.telegram.messenger.MusicCast.Listener castListener = () -> {
         if (!isLocation) checkPlayer(false);
+        invalidate(); // the line: the starting light on or off
     };
 
     private static boolean isCastRemote() {
@@ -2008,7 +2009,7 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
                 playButton.setContentDescription(getString(R.string.AccActionPause));
             }
             if (castRemote) {
-                final org.telegram.messenger.MusicCast.Song song = org.telegram.messenger.MusicCast.getInstance().getRemoteSong();
+                final org.telegram.messenger.MusicCast.Song song = org.telegram.messenger.MusicCast.getInstance().getShownSong();
                 final String performer = song != null ? song.artist : "", name = song != null ? song.title : "…";
                 final String key = performer + "|" + name;
                 if (!key.equals(lastCastKey) || prevStyle != STYLE_AUDIO_PLAYER) {
@@ -2735,6 +2736,15 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
                 float progress;
                 if (castRemote) { // TG Check: the position of the host
                     final org.telegram.messenger.MusicCast cast = org.telegram.messenger.MusicCast.getInstance();
+                    if (cast.isRemotePending()) {
+                        // the chosen song starts on the other device: a light runs along the line until it plays
+                        final float bottom = getMeasuredHeight();
+                        CastStartingView.drawStartingLine(canvas, -dpf2(1), bottom - dpf2(2), getMeasuredWidth() + dpf2(1), bottom,
+                                getThemedColor(Theme.key_telegram_color), cast.getPendingStarted());
+                        postInvalidateOnAnimation();
+                        wasDraw = true;
+                        return;
+                    }
                     final long total = cast.getRemoteDuration() * 1000L;
                     progress = total > 0 ? Math.min(1f, cast.getRemotePositionMs() / (float) total) : 0;
                     if (cast.isRemotePlaying()) postInvalidateDelayed(500);
