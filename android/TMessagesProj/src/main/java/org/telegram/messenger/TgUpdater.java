@@ -186,12 +186,71 @@ public class TgUpdater {
             final AlertDialog.Builder builder = new AlertDialog.Builder(activity);
             builder.setTopImage(R.drawable.tgmusic_logo, 0xFF07080E);
             builder.setTitle(TgLang.tr("Доступна версия %1", "TGMusic " + version));
-            builder.setMessage(TextUtils.isEmpty(release.notes) ? TgLang.tr("Новая версия TGMusic готова к установке.") : release.notes.trim());
+            builder.setMessage(TextUtils.isEmpty(release.notes) ? TgLang.tr("Новая версия TGMusic готова к установке.") : notesText(release.notes));
             builder.setPositiveButton(TgLang.tr("Обновить"), (d, w) -> download(activity, release));
             builder.setNegativeButton(TgLang.tr("Позже"), null);
             builder.show();
         } catch (Exception e) {
             FileLog.e(e);
+        }
+    }
+
+    // The notes of a release are Markdown: "###" a heading, "- " a point, **bold**, `name`. Shown as such, not as marks.
+    static CharSequence notesText(String markdown) {
+        final android.text.SpannableStringBuilder out = new android.text.SpannableStringBuilder();
+        final String[] lines = markdown.replace("\r", "").trim().split("\n");
+        boolean first = true;
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("## ") && first) { // "## TGMusic 1.0.2": the title already says it
+                first = false;
+                continue;
+            }
+            first = false;
+            final boolean heading = line.startsWith("#");
+            final boolean point = line.startsWith("- ") || line.startsWith("* ");
+            if (heading) line = line.replaceFirst("^#+\\s*", "");
+            if (point) line = line.substring(2).trim();
+            if (out.length() > 0) out.append(heading ? "\n\n" : "\n");
+            final int start = out.length();
+            if (point) out.append("•  ");
+            appendInline(out, line);
+            if (heading) {
+                out.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.setSpan(new android.text.style.RelativeSizeSpan(1.08f), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (point) {
+                // the lines of a long point stand under its text, not under the dot
+                out.setSpan(new android.text.style.LeadingMarginSpan.Standard(0, AndroidUtilities.dp(14)), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return out;
+    }
+
+    private static void appendInline(android.text.SpannableStringBuilder out, String text) {
+        int i = 0;
+        while (i < text.length()) {
+            if (text.startsWith("**", i)) {
+                final int end = text.indexOf("**", i + 2);
+                if (end > i + 2) {
+                    final int start = out.length();
+                    out.append(text, i + 2, end);
+                    out.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 2;
+                    continue;
+                }
+            } else if (text.charAt(i) == '`') {
+                final int end = text.indexOf('`', i + 1);
+                if (end > i + 1) {
+                    final int start = out.length();
+                    out.append(text, i + 1, end);
+                    out.setSpan(new android.text.style.TypefaceSpan("monospace"), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            out.append(text.charAt(i));
+            i++;
         }
     }
 

@@ -28,6 +28,10 @@ import java.util.regex.Pattern;
 public class MusicImport {
 
     /** The text is shown to the user as it is. */
+    // 451: the service does not serve the country the request came from
+    private static class RegionException extends IOException {
+    }
+
     public static class ImportException extends Exception {
         public ImportException(String message) {
             super(message);
@@ -81,6 +85,8 @@ public class MusicImport {
                 if (url.find()) text = follow(url.group());
             }
             parsed = parse(text);
+        } catch (RegionException e) {
+            throw new ImportException(TgLang.tr("Площадка не открывается из этой страны. Скопируйте песни списком: «Исполнитель — Название», по одной в строке."));
         } catch (IOException | JSONException e) {
             FileLog.e(e);
             throw new ImportException(TgLang.tr("Площадка не ответила. Проверьте ссылку: плейлист должен быть открытым."));
@@ -155,8 +161,47 @@ public class MusicImport {
 
     // ---- services
 
+    // v2.0: Yandex Music answers only to Russian addresses (451 to the rest): its requests go around the tunnel and the VPN
+    // of the device, over the phone's own network (the app owns the VPN, so it may use the network under it).
+    private static boolean aroundTunnel(URL url) {
+        final String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+        return host.endsWith("yandex.net") || host.endsWith("yandex.ru") || host.endsWith("yandex.com") || host.endsWith("yandex.by") || host.endsWith("yandex.kz");
+    }
+
+    private static android.net.Network networkUnderVpn() {
+        try {
+            final android.net.ConnectivityManager manager = (android.net.ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (manager == null) return null;
+            for (android.net.Network network : manager.getAllNetworks()) {
+                final android.net.NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+                if (caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                    return network;
+                }
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return null;
+    }
+
     private static HttpURLConnection open(String url) throws IOException {
-        final HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        final URL address = new URL(url);
+        HttpURLConnection connection = null;
+        if (aroundTunnel(address)) {
+            final android.net.Network network = networkUnderVpn();
+            if (network != null) {
+                try {
+                    connection = (HttpURLConnection) network.openConnection(address, java.net.Proxy.NO_PROXY);
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            }
+            if (connection == null) connection = (HttpURLConnection) address.openConnection(java.net.Proxy.NO_PROXY);
+        } else {
+            connection = (HttpURLConnection) address.openConnection();
+        }
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(20_000);
         connection.setRequestProperty("User-Agent", AGENT); // the pages give data to an ordinary browser
@@ -165,6 +210,10 @@ public class MusicImport {
 
     private static String get(String url) throws IOException {
         final HttpURLConnection connection = open(url);
+        if (connection.getResponseCode() == 451) {
+            connection.disconnect();
+            throw new RegionException();
+        }
         try (InputStream in = connection.getInputStream()) {
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final byte[] buffer = new byte[16384];
