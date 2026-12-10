@@ -106,7 +106,8 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     private final Backdrop backdrop;
     private final LinearLayout coverPage, lyricsPage;
     private final BackupImageView cover, smallCover;
-    private final TextView title, artist, smallTitle, smallArtist, position, duration, lyricsButton, lyricsStatus;
+    private final TextView title, artist, smallTitle, smallArtist, position, duration, lyricsStatus;
+    private final MorphPill lyricsButton;
     private final SeekLine seekLine;
     private final ImageView repeatButton;
     private final Glyph heart;
@@ -199,6 +200,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         coverFrame.addView(coverBox);
         coverBox.addView(MusicActivity.coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         cover = new BackupImageView(context);
+        MusicActivity.smoothCovers(cover);
         coverBox.addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         // the chosen song starts on the other device: the mark over the cover until it plays there
         starting = new org.telegram.ui.Components.CastStartingView(context);
@@ -230,6 +232,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         smallRow.addView(smallBox, LayoutHelper.createLinear(48, 48));
         smallBox.addView(MusicActivity.coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         smallCover = new BackupImageView(context);
+        MusicActivity.smoothCovers(smallCover);
         smallBox.addView(smallCover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         smallStarting = new org.telegram.ui.Components.CastStartingView(context);
         smallStarting.setRadius(dp(8));
@@ -327,13 +330,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         addButton(buttons, heart, 48);
 
         // ---- "Текст"
-        lyricsButton = text(context, 15, true, 0xFFFFFFFF);
-        lyricsButton.setGravity(Gravity.CENTER);
-        lyricsButton.setPadding(dp(22), dp(9), dp(22), dp(9));
-        final GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0x2EFFFFFF);
-        pill.setCornerRadius(dp(20));
-        lyricsButton.setBackground(pill);
+        lyricsButton = new MorphPill(context, TgLang.tr("Текст"), TgLang.tr("Скрыть текст"));
         lyricsButton.setOnClickListener(v -> setLyricsOpen(!lyricsOpen));
         content.addView(lyricsButton, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 6, 0, 18));
         updateLyricsButton();
@@ -419,9 +416,10 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         if (closing) return;
         closing = true;
         page.removeCallbacks(ticker);
-        if (animateClose()) return;
-        page.animate().translationY(Math.max(page.getHeight(), dp(400))).setDuration(220)
-                .setInterpolator(new DecelerateInterpolator()).withEndAction(this::close).start();
+        // v2.0: the arrow down (and back) take the page down, the way it is hidden; the cover does not fly back
+        page.animate().cancel();
+        page.animate().translationY(Math.max(page.getHeight(), dp(400))).setDuration(320)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(this::close).start();
     }
 
     private void close() {
@@ -543,6 +541,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
             square.addView(box, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             box.addView(MusicActivity.coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             image = new BackupImageView(context);
+            MusicActivity.smoothCovers(image);
             box.addView(image, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             name = text(context, 12, true, 0xFFFFFFFF);
             name.setSingleLine(true);
@@ -574,11 +573,10 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
             hub().preloadTrackCover(value, "120_120", () -> { // its final cover, the strict search waited for (3 s at most)
                 if (track != value || closing) return;
                 animate().cancel();
-                animate().alpha(0f).setDuration(160).withEndAction(() -> {
-                    if (track != value) return;
-                    fill(value, hub().coverFor(value));
-                    animate().alpha(1f).setDuration(220).start();
-                }).start();
+                setAlpha(1f);
+                // v2.0: the old song melts into the new one (no dip to an empty tile)
+                MusicActivity.melt(this, 520);
+                fill(value, hub().coverFor(value));
             });
         }
 
@@ -681,16 +679,24 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         }
         final boolean same = shown != null && shown.getDocument() != null && playing.getDocument() != null
                 && shown.getDocument().id == playing.getDocument().id;
+        final boolean another = shown != null && !same; // the next song while the page is open: it flows in
         shown = playing;
         final MusicHub hub = MusicHub.getInstance(playing.currentAccount);
         if (!same) {
             track = hub.fromMessage(playing);
             final String name = !TextUtils.isEmpty(track.title) ? track.title : playing.getMusicTitle();
             final String who = !TextUtils.isEmpty(track.artist) ? track.artist : playing.getMusicAuthor();
-            title.setText(name);
-            artist.setText(who);
-            smallTitle.setText(name);
-            smallArtist.setText(who);
+            if (another) {
+                org.telegram.ui.Components.CastStartingView.swapText(title, name, true);
+                org.telegram.ui.Components.CastStartingView.swapText(artist, who, true);
+                org.telegram.ui.Components.CastStartingView.swapText(smallTitle, name, true);
+                org.telegram.ui.Components.CastStartingView.swapText(smallArtist, who, true);
+            } else {
+                title.setText(name);
+                artist.setText(who);
+                smallTitle.setText(name);
+                smallArtist.setText(who);
+            }
             final String known = hub.coverOf(playing);
             colorsTaken = false;
             if (known != null) {
@@ -772,6 +778,13 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     };
 
     private void tick() {
+        if (!remote()) {
+            // v2.0: the song of this device loads (not heard yet): the same starting mark as for the other device
+            final long since = MusicCast.localStartingSince();
+            starting.setStarting(since != 0, true);
+            smallStarting.setStarting(since != 0, true);
+            seekLine.setStarting(since);
+        }
         if (seekLine.dragging) return;
         final long total = durationMs();
         final long at = positionMs();
@@ -803,14 +816,14 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     }
 
     private void updateLyricsButton() {
-        lyricsButton.setText(lyricsOpen ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"));
+        lyricsButton.setText(lyricsOpen ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"), false);
     }
 
     // The words open: the big cover goes into the small one above them, the words come in from below; and back.
     private void setLyricsOpen(boolean open) {
         if (lyricsOpen == open) return;
         lyricsOpen = open;
-        org.telegram.ui.Components.CastStartingView.swapText(lyricsButton, open ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"), true);
+        lyricsButton.setText(open ? TgLang.tr("Скрыть текст") : TgLang.tr("Текст"), true); // at once, with the scene
         final View in = open ? lyricsPage : coverPage;
         final View out = open ? coverPage : lyricsPage;
         out.animate().cancel();
@@ -1557,6 +1570,103 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
                 canvas.restore();
             }
             paint.setShader(null);
+        }
+    }
+
+    // v2.0: the "Текст" / "Скрыть текст" button changes as a drop: the pill stretches or narrows (a little past and back),
+    // pinched in the middle of the move, the words melt one into the other inside it. Its own size never changes (the
+    // widest of its words): no layout on every frame, only the drawing.
+    private static class MorphPill extends View {
+        private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint back = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final String[] all;
+        private String text = "", was = "";
+        private float progress = 1f, widthFrom, widthTo;
+        private ValueAnimator animator;
+
+        MorphPill(Context context, String... all) {
+            super(context);
+            this.all = all;
+            paint.setTextSize(dp(15));
+            paint.setTypeface(AndroidUtilities.bold());
+            paint.setColor(0xFFFFFFFF);
+            back.setColor(0x2EFFFFFF);
+        }
+
+        private float pillWidth(String value) {
+            return value.isEmpty() ? 0 : paint.measureText(value) + dp(44);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            float widest = 0;
+            for (String one : all) widest = Math.max(widest, pillWidth(one));
+            widest = Math.max(widest, pillWidth(text));
+            final Paint.FontMetrics metrics = paint.getFontMetrics();
+            final int height = (int) Math.ceil(metrics.descent - metrics.ascent) + dp(18);
+            setMeasuredDimension(resolveSize((int) Math.ceil(widest) + dp(8), widthMeasureSpec), resolveSize(height, heightMeasureSpec));
+        }
+
+        void setText(String value, boolean animated) {
+            if (value.equals(text)) return;
+            if (animator != null) animator.cancel();
+            final float current = currentWidth();
+            was = text;
+            text = value;
+            widthFrom = was.isEmpty() ? pillWidth(value) : current;
+            widthTo = pillWidth(value);
+            if (!animated || was.isEmpty() || !isAttachedToWindow() || getWidth() == 0) {
+                progress = 1f;
+                if (getMeasuredWidth() < widthTo) requestLayout();
+                invalidate();
+                return;
+            }
+            progress = 0f;
+            animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(460);
+            animator.setInterpolator(CubicBezierInterpolator.EASE_OUT_BACK);
+            animator.addUpdateListener(a -> {
+                progress = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        private float currentWidth() {
+            return widthFrom + (widthTo - widthFrom) * progress;
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            final float w = Math.min(getWidth(), currentWidth());
+            if (w <= 0) return;
+            final float h = getHeight(), cx = getWidth() / 2f;
+            final float p = Math.max(0f, Math.min(1f, progress));
+            final float pinch = (float) Math.sin(Math.PI * p) * dp(1.5f); // the drop thins while it moves
+            rect.set(cx - w / 2f, pinch, cx + w / 2f, h - pinch);
+            final float radius = rect.height() / 2f;
+            canvas.drawRoundRect(rect, radius, radius, back);
+            canvas.save();
+            canvas.clipRect(rect);
+            final Paint.FontMetrics metrics = paint.getFontMetrics();
+            final float baseline = h / 2f - (metrics.ascent + metrics.descent) / 2f;
+            if (p < 1f && !was.isEmpty()) {
+                final float out = Math.max(0f, 1f - p * 2.2f);
+                if (out > 0f) drawWord(canvas, was, cx, baseline, out, 1f - .12f * p);
+            }
+            final float in = was.isEmpty() ? 1f : Math.max(0f, Math.min(1f, (p - .2f) / .8f));
+            if (in > 0f) drawWord(canvas, text, cx, baseline, in, .9f + .1f * in);
+            canvas.restore();
+        }
+
+        private void drawWord(Canvas canvas, String word, float cx, float baseline, float alpha, float scale) {
+            paint.setAlpha((int) (255 * alpha));
+            canvas.save();
+            canvas.scale(scale, scale, cx, getHeight() / 2f);
+            canvas.drawText(word, cx - paint.measureText(word) / 2f, baseline, paint);
+            canvas.restore();
+            paint.setAlpha(255);
         }
     }
 }

@@ -2143,4 +2143,53 @@ void CastRelayPost(
 	});
 }
 
+void StartCastLink(not_null<Main::Session*> session) {
+	static auto at = crl::time(0);
+	if (!CastRelayAvailable()
+		|| (at && crl::now() - at < crl::time(10 * 60 * 1000))) {
+		return;
+	}
+	at = crl::now();
+	const auto &access = CurrentAccess();
+	const auto username = access.bot.isEmpty()
+		? u"TgMusic_off_bot"_q
+		: access.bot;
+	const auto weak = base::make_weak(session);
+	LOG(("TG Cast: noting the device for the cast"));
+	session->api().request(MTPcontacts_ResolveUsername(
+		MTP_flags(0),
+		MTP_string(username),
+		MTP_string()
+	)).done([=](const MTPcontacts_ResolvedPeer &result) {
+		const auto session = weak.get();
+		if (!session) {
+			return;
+		}
+		session->data().processUsers(result.data().vusers());
+		session->data().processChats(result.data().vchats());
+		const auto peer = session->data().peerLoaded(
+			peerFromMTP(result.data().vpeer()));
+		const auto bot = peer ? peer->asUser() : nullptr;
+		if (!bot) {
+			at = 0;
+			return;
+		}
+		session->api().request(MTPmessages_StartBot(
+			bot->inputUser(),
+			MTP_inputPeerEmpty(),
+			MTP_long(base::RandomValue<uint64>()),
+			MTP_string(u"c_"_q + DeviceCode())
+		)).done([=](const MTPUpdates &updates) {
+			if (const auto session = weak.get()) {
+				session->api().applyUpdates(updates);
+			}
+		}).fail([=](const MTP::Error &error) {
+			at = 0;
+			LOG(("TG Cast: the bot not started: %1").arg(error.type()));
+		}).send();
+	}).fail([=](const MTP::Error &error) {
+		at = 0;
+	}).send();
+}
+
 } // namespace Window

@@ -129,31 +129,61 @@ private:
 
 	// The classic table of Windows: 32-bit counters, the difference of
 	// each card is taken modulo 2^32 (a counter goes round at 4 GB).
-	void measureSpeed() {
+	// v2.0: the table is read off the main thread (with the adapters of
+	// a VPN it took up to 120 ms, every second: the window stuttered).
+	using Counters = base::flat_map<DWORD, std::pair<DWORD, DWORD>>;
+
+	[[nodiscard]] static std::optional<Counters> ReadCounters() {
 		auto size = ULONG(0);
 		if (GetIfTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER
 			|| !size) {
-			return;
+			return std::nullopt;
 		}
 		auto buffer = QByteArray(int(size), Qt::Uninitialized);
 		const auto table = reinterpret_cast<PMIB_IFTABLE>(buffer.data());
 		if (GetIfTable(table, &size, FALSE) != NO_ERROR) {
-			return;
+			return std::nullopt;
 		}
-		auto in = quint64(0);
-		auto out = quint64(0);
-		auto seen = base::flat_map<DWORD, std::pair<DWORD, DWORD>>();
+		auto result = Counters();
 		for (auto i = DWORD(0); i != table->dwNumEntries; ++i) {
 			const auto &row = table->table[i];
 			if (row.dwType == MIB_IF_TYPE_LOOPBACK
 				|| row.dwOperStatus != IF_OPER_STATUS_OPERATIONAL) {
 				continue;
 			}
-			seen[row.dwIndex] = { row.dwInOctets, row.dwOutOctets };
-			const auto was = _cards.find(row.dwIndex);
+			result[row.dwIndex] = { row.dwInOctets, row.dwOutOctets };
+		}
+		return result;
+	}
+
+	void measureSpeed() {
+		if (_measuring) {
+			return;
+		}
+		_measuring = true;
+		const auto weak = QPointer<RailNetStats>(this);
+		crl::async([=] {
+			auto counters = ReadCounters();
+			crl::on_main([=, counters = std::move(counters)]() mutable {
+				if (!weak) {
+					return;
+				}
+				_measuring = false;
+				if (counters) {
+					applyCounters(std::move(*counters));
+				}
+			});
+		});
+	}
+
+	void applyCounters(Counters seen) {
+		auto in = quint64(0);
+		auto out = quint64(0);
+		for (const auto &[index, octets] : seen) {
+			const auto was = _cards.find(index);
 			if (was != end(_cards)) {
-				in += DWORD(row.dwInOctets - was->second.first);
-				out += DWORD(row.dwOutOctets - was->second.second);
+				in += DWORD(octets.first - was->second.first);
+				out += DWORD(octets.second - was->second.second);
 			}
 		}
 		const auto now = crl::now();
@@ -193,6 +223,7 @@ private:
 	base::Timer _pingTimer;
 	crl::time _lastAt = 0;
 	base::flat_map<DWORD, std::pair<DWORD, DWORD>> _cards;
+	bool _measuring = false;
 	double _down = 0.;
 	double _up = 0.;
 	int _ping = 0;

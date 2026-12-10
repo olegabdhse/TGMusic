@@ -879,8 +879,28 @@ void Island::updateVisibility() {
 	} else if (window->isActiveWindow()) {
 		hideIsland();
 	} else if (!QApplication::activeWindow()) {
-		showIsland();
+		// v2.0: no window active for a moment (a page opens, a menu or a
+		// box takes the focus and gives it back): the island shows only if
+		// it stays so, not for a frame (shown and hidden at once, the
+		// transparent window flashed as a black square).
+		if (_shown && !_hiding) {
+			return;
+		}
+		const auto generation = ++_visibilityCheck;
+		base::call_delayed(400, this, [=] {
+			if (generation != _visibilityCheck) {
+				return;
+			}
+			const auto window = _controller->widget();
+			if (IslandEnabled()
+				&& !window->isActiveWindow()
+				&& !QApplication::activeWindow()) {
+				showIsland();
+			}
+		});
+		return;
 	}
+	++_visibilityCheck;
 }
 
 void Island::showIsland() {
@@ -1148,10 +1168,17 @@ void Island::setupMusic() {
 		_remoteLocked = false;
 		if (Cast::CurrentMode(session) == Cast::Mode::Remote) {
 			const auto remote = Cast::Remote(session);
-			if (_musicLoading) {
+			if (_musicLoading && !remote.starting) {
 				_musicLoading = false;
 				_pendingCover = QImage();
 				_loadingAnimation.stop();
+			} else if (remote.starting) {
+				// v2.0: chosen here, starting on the host: the turning arc.
+				_musicLoading = true;
+				_pendingCover = QImage();
+				if (!_loadingAnimation.animating()) {
+					_loadingAnimation.start();
+				}
 			}
 			if (!remote.valid()) {
 				_castTimer.cancel();

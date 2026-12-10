@@ -311,6 +311,12 @@ public class BuiltInTunnel {
         editor.commit();
     }
 
+    /** v2.0: the local SOCKS of the tunnel answers (for the relay of the cast when the server is not reached directly). */
+    public static java.net.Proxy socksIfListening() {
+        if (!isAvailable() || !isListening()) return null;
+        return new java.net.Proxy(java.net.Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", LOCAL_PORT));
+    }
+
     private static boolean isListening() {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("127.0.0.1", LOCAL_PORT), 300);

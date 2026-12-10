@@ -1803,6 +1803,11 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     // TG Check: the queue of the music tab does not go round: after its last song Next is hidden, and a song that ends
     // there waits for the next one that is found (it starts when it comes) instead of the first song of the queue again.
     private boolean musicPageQueue;
+
+    /** TG Check: the queue of the music tab plays now (not a playlist of a chat). */
+    public boolean isMusicPageQueue() {
+        return musicPageQueue;
+    }
     private boolean musicPageWaitsForMore;
 
     public boolean hasNextMusic() {

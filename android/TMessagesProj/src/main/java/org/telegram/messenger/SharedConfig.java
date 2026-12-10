@@ -1191,6 +1191,7 @@ public class SharedConfig {
         SharedPreferences.Editor editor = preferences.edit();
         editor.putInt("repeatMode", repeatMode);
         editor.apply();
+        MusicCast.getInstance().onRepeatChanged(); // TG Check: one repeat for both devices of a cast
     }
 
     public static void overrideDevicePerformanceClass(int performanceClass) {

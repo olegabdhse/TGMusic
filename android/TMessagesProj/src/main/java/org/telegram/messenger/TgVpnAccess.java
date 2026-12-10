@@ -319,14 +319,37 @@ public class TgVpnAccess {
     }
 
     /** TGMusic cast relay: a POST with the code of this device; null when the server did not answer. "_status" holds the HTTP code. */
+    /** v2.0: why the last request of the relay failed (for the journal). */
+    public static volatile String castError = "";
+
+    // v2.0: the server is not always reached directly (a mobile network cuts it off): then through the tunnel of the app;
+    // the way that worked last goes first.
+    private static volatile boolean castViaTunnel;
+
     public static JSONObject castPost(String path, JSONObject body, int readTimeoutMs) {
         if (!enabled()) return null;
+        final Proxy socks = BuiltInTunnel.socksIfListening();
+        final boolean tunnelFirst = castViaTunnel && socks != null;
+        JSONObject answer = castPostVia(tunnelFirst ? socks : Proxy.NO_PROXY, path, body, readTimeoutMs, !tunnelFirst ? 8000 : 6000);
+        if (answer == null && socks != null) {
+            final String firstError = castError;
+            answer = castPostVia(tunnelFirst ? Proxy.NO_PROXY : socks, path, body, readTimeoutMs, 6000);
+            if (answer != null) {
+                castViaTunnel = !tunnelFirst;
+            } else {
+                castError = firstError + " / " + castError;
+            }
+        }
+        return answer;
+    }
+
+    private static JSONObject castPostVia(Proxy proxy, String path, JSONObject body, int readTimeoutMs, int connectTimeoutMs) {
         HttpsURLConnection connection = null;
         try {
-            connection = (HttpsURLConnection) new URL("https://" + BuildConfig.TG_VPN_API.trim() + path).openConnection(Proxy.NO_PROXY);
+            connection = (HttpsURLConnection) new URL("https://" + BuildConfig.TG_VPN_API.trim() + path).openConnection(proxy);
             connection.setSSLSocketFactory(pinnedFactory());
             connection.setHostnameVerifier(PINNED_HOST);
-            connection.setConnectTimeout(8000);
+            connection.setConnectTimeout(connectTimeoutMs);
             connection.setReadTimeout(readTimeoutMs);
             connection.setUseCaches(false);
             connection.setRequestMethod("POST");
@@ -356,6 +379,7 @@ public class TgVpnAccess {
             return answer; // the connection is not closed: the next command goes over it, without a new TLS handshake
         } catch (Exception e) {
             if (connection != null) connection.disconnect();
+            castError = e.getClass().getSimpleName() + ": " + e.getMessage();
             return null;
         }
     }
@@ -540,6 +564,52 @@ public class TgVpnAccess {
                 }
                 // the server binds the device as the bot gets the start: the key comes within a minute or so
                 pollFor(90_000L);
+            });
+        }));
+    }
+
+    private static long castLinkAt;
+
+    /**
+     * v2.0: the relay of the cast does not know this device (it was never bound, or the VPN binding is gone: a new code
+     * after a reinstall, the limit of devices, unbound in the bot). The cast is apart from the VPN: the bot is started
+     * with "c_" + the code, the server notes the device for the cast of this profile only and deletes the start.
+     */
+    public static void startCastLink(int account) {
+        if (!enabled() || account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return;
+        if (!UserConfig.getInstance(account).isClientActivated()) return;
+        final long now = android.os.SystemClock.elapsedRealtime();
+        if (castLinkAt != 0 && now - castLinkAt < 10 * 60_000L) return;
+        castLinkAt = now;
+        final TLRPC.TL_contacts_resolveUsername resolve = new TLRPC.TL_contacts_resolveUsername();
+        resolve.username = bot();
+        ConnectionsManager.getInstance(account).sendRequest(resolve, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.TL_contacts_resolvedPeer)) {
+                castLinkAt = 0;
+                return;
+            }
+            final TLRPC.TL_contacts_resolvedPeer resolved = (TLRPC.TL_contacts_resolvedPeer) response;
+            final MessagesController messages = MessagesController.getInstance(account);
+            messages.putUsers(resolved.users, false);
+            messages.putChats(resolved.chats, false);
+            TLRPC.User user = null;
+            for (TLRPC.User candidate : resolved.users) {
+                if (resolved.peer != null && candidate.id == resolved.peer.user_id) user = candidate;
+            }
+            if (user == null) {
+                castLinkAt = 0;
+                return;
+            }
+            final TLRPC.TL_messages_startBot start = new TLRPC.TL_messages_startBot();
+            start.bot = messages.getInputUser(user);
+            start.peer = MessagesController.getInputPeer(user);
+            start.random_id = Utilities.random.nextLong();
+            start.start_param = "c_" + deviceCode();
+            ConnectionsManager.getInstance(account).sendRequest(start, (response2, error2) -> {
+                if (response2 instanceof TLRPC.Updates) {
+                    messages.processUpdates((TLRPC.Updates) response2, false);
+                }
+                if (error2 != null) castLinkAt = 0;
             });
         }));
     }

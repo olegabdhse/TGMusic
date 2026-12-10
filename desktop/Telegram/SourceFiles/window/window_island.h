@@ -169,6 +169,7 @@ private:
 
 	// Click / double click on a chat.
 	base::Timer _clickTimer;
+	int _visibilityCheck = 0;
 	int _pendingChat = -1;
 	bool _toggleOff = false;
 	QRect _pendingAnchor;

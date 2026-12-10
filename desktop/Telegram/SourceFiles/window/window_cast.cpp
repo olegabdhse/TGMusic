@@ -13,6 +13,8 @@ the prefix and the behavior must stay the same in both).
 #include "window/window_controller.h"
 #include "window/notifications_manager.h"
 #include "core/application.h"
+#include "core/core_settings.h"
+#include "media/media_common.h"
 #include "mainwindow.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
@@ -80,6 +82,10 @@ constexpr auto kResolveTimeout = crl::time(15000);
 constexpr auto kSeenLimit = 1000;
 constexpr auto kLockTimeout = crl::time(8000);
 constexpr auto kLockSettle = crl::time(3000);
+// v2.0: the longest a chosen song is shown as starting on the host.
+constexpr auto kStartingMax = crl::time(30000);
+// v2.0: the longest a choice waits for the host to get it at all.
+constexpr auto kChoiceAckMax = crl::time(12000);
 // v1.7: a cmd / fy goes again until the state of the host acks it.
 constexpr auto kResendDelay = crl::time(4000);
 constexpr auto kResendFor = crl::time(60000);
@@ -558,6 +564,9 @@ public:
 		bool queueOk = true;
 		qint64 lastSequence = -1;
 		crl::time syncAt = 0;
+		// v2.0: the host fetches the song (its "buf"), the last "ack".
+		bool buffering = false;
+		qint64 ack = 0;
 	};
 
 	void received(const QString &json);
@@ -651,7 +660,7 @@ private:
 	base::flat_set<QString> _relayOnline;
 	base::Timer _relayTimer;
 	// v1.7: a cmd / fy kept until acked (sent again after 4, 8, 16, 30 s; 60 s).
-	void sendAcked(QJsonObject command);
+	qint64 sendAcked(QJsonObject command);
 	void resendPending();
 	void acked(const QJsonObject &state);
 	// v1.7: the host, a cmd / fy / cast of the remote applied: false
@@ -754,7 +763,20 @@ private:
 		QString key;
 		double position = 0.;
 		bool playing = false;
+		// v2.0: the "s" of the command; another song chosen (load, jump,
+		// next, previous): shown here at once, starting until it plays.
+		qint64 seq = 0;
+		bool move = false;
 	};
+	void showChosen(int index);
+	qint64 _likeSeq = 0;
+	qint64 _repeatSeq = 0;
+	bool _applyingRepeat = false;
+	// v2.0: what the host showed before the choice, and its last state
+	// kept out meanwhile: the choice not applied there (the command lost,
+	// the device asleep), all of it comes back, nothing "plays" here.
+	std::optional<Remote> _beforeChosen;
+	QJsonObject _skippedState;
 	void lockFor(const QString &command, double value);
 	void checkLock();
 	void unlock();
@@ -819,7 +841,21 @@ Manager::Manager(not_null<Main::Session*> session)
 , _stateTimer([=] { sendState(); })
 , _heartbeat([=] { sendState(); })
 , _watchdog([=] { checkHost(); })
-, _lockTimer([=] { unlock(); })
+, _lockTimer([=] {
+	// v2.0: a choice got there (acked) and its song loads: up to 30 s;
+	// not got there in 12 s: back to what the host shows.
+	if (_lock
+		&& _lock->move
+		&& _lock->seq > 0
+		&& _remote.ack >= _lock->seq) {
+		const auto left = kStartingMax - (crl::now() - _lock->sent);
+		if (left > 0) {
+			_lockTimer.callOnce(left);
+			return;
+		}
+	}
+	unlock();
+})
 , _leftoversTimer([=] {
 	auto ids = QVector<MTPint>();
 	for (const auto &id : base::take(_leftovers)) {
@@ -897,6 +933,25 @@ Manager::Manager(not_null<Main::Session*> session)
 		} else if (_mode == Mode::Remote) {
 			// v1.6: the final list only, 2 s after the last change.
 			_forYouTimer.callOnce(2000);
+		}
+	}, _lifetime);
+	// v2.0: the repeat of the song is one for both devices of a cast: on
+	// the remote its button tells the host, the host tells it in "rp".
+	Core::App().settings().playerRepeatModeChanges() | rpl::on_next([=] {
+		if (_applyingRepeat) {
+			return;
+		}
+		if (_mode == Mode::Host) {
+			scheduleState();
+		} else if (_mode == Mode::Remote) {
+			const auto one = (Core::App().settings().playerRepeatMode()
+				== Media::RepeatMode::One);
+			_repeatSeq = sendAcked(QJsonObject{
+				{ u"t"_q, u"cmd"_q },
+				{ u"to"_q, _linkId },
+				{ u"c"_q, u"repeat"_q },
+				{ u"val"_q, one ? 1 : 0 },
+			});
 		}
 	}, _lifetime);
 	// A heart changed (here, by the remote, on another app): the remote's
@@ -1140,10 +1195,13 @@ void Manager::relayPoll() {
 					CastLog(u"relay lost (%1)"_q.arg(status));
 				}
 				if (status == 403) {
+					// v2.0: not known to the relay: noted for the cast by
+					// the bot (apart from the VPN), asked again soon.
 					_relayBound = false;
+					StartCastLink(_session);
 				}
 				_relayTimer.callOnce(status == 403
-					? crl::time(60000)
+					? crl::time(15000)
 					: _relayBackoff);
 				_relayBackoff = std::min(_relayBackoff * 2, crl::time(60000));
 				return;
@@ -1186,7 +1244,7 @@ void Manager::deleteSent(MsgId id) {
 // v1.7: a cmd / fy goes again (the same "s", a fresh "at") after 4, 8, 16, 30 s until
 // the state of the host acks it, 60 s at most. A newer one of the same kind
 // replaces the older (the latest "load" only, the latest "For you").
-void Manager::sendAcked(QJsonObject command) {
+qint64 Manager::sendAcked(QJsonObject command) {
 	const auto sequence = NextSequence();
 	command.insert(u"s"_q, sequence);
 	const auto kind = [](const QJsonObject &c) {
@@ -1232,6 +1290,7 @@ void Manager::sendAcked(QJsonObject command) {
 	if (!_resendTimer.isActive()) {
 		_resendTimer.callEach(1000);
 	}
+	return sequence;
 }
 
 void Manager::resendPending() {
@@ -1773,7 +1832,14 @@ void Manager::load(QJsonArray queue, int index) {
 		return;
 	}
 	lockFor(u"load"_q, 0.);
-	sendAcked(QJsonObject{
+	// v2.0: the chosen list and song are shown at once, starting there.
+	if (index >= 0 && index < queue.size()) {
+		_remote.queue = queue;
+		_remote.queueKey = QString();
+		_remote.queueOk = true;
+		showChosen(index);
+	}
+	const auto seq = sendAcked(QJsonObject{
 		{ u"t"_q, u"cmd"_q },
 		{ u"to"_q, _linkId },
 		{ u"c"_q, u"load"_q },
@@ -1781,7 +1847,30 @@ void Manager::load(QJsonArray queue, int index) {
 		{ u"i"_q, index },
 		{ u"pos"_q, 0 },
 	});
+	if (_lock) {
+		_lock->seq = seq;
+	}
 	changed();
+}
+
+// v2.0: the song chosen here is shown at once (from its start), until the
+// host tells what it plays.
+void Manager::showChosen(int index) {
+	if (!_beforeChosen) {
+		_beforeChosen = _remote;
+	}
+	_remote.index = index;
+	_remote.hasNow = false;
+	_remote.now = QJsonObject();
+	_remote.position = 0.;
+	_remote.duration = 0.;
+	// Not running here until the host says it plays (its seconds would
+	// count from the choice: shown from 0:30 when it never came there).
+	_remote.playing = false;
+	_remote.buffering = true;
+	_remote.at = _remote.receivedAt = base::unixtime::now();
+	_remote.atMs = _remote.receivedMs = 0;
+	_remote.received = crl::now();
 }
 
 void Manager::handleAccept(const QString &from, const QJsonObject &c) {
@@ -1852,6 +1941,31 @@ void Manager::handleState(const QString &from, const QJsonObject &c) {
 		return;
 	}
 	_remote.lastSequence = sequence;
+	// v2.0: a state made before the host applied the command of this
+	// device does not move back what that command shows here.
+	_remote.ack = c.contains(u"ack"_q)
+		? qint64(c.value(u"ack"_q).toDouble())
+		: std::numeric_limits<qint64>::max(); // An older host: no acks.
+	_remote.buffering = c.value(u"buf"_q).toBool();
+	const auto older = [&](qint64 seq) {
+		return (seq > 0) && (_remote.ack < seq);
+	};
+	if (_lock && _lock->move && older(_lock->seq)) {
+		CastLog(u"state s=%1 before the choice (ack %2 < %3): kept"_q
+			.arg(sequence)
+			.arg(_remote.ack)
+			.arg(_lock->seq));
+		_remote.buffering = true;
+		_skippedState = c;
+		checkLock();
+		changed();
+		return;
+	}
+	_beforeChosen = std::nullopt;
+	_skippedState = QJsonObject();
+	const auto keepSeek = _lock
+		&& (_lock->command == u"seek"_q)
+		&& older(_lock->seq);
 	const auto withQueue = c.contains(u"q"_q);
 	const auto queue = withQueue ? c.value(u"q"_q).toArray() : _remote.queue;
 	const auto index = c.value(u"i"_q).toInt(-1);
@@ -1917,16 +2031,29 @@ void Manager::handleState(const QString &from, const QJsonObject &c) {
 			{ u"c"_q, u"sync"_q },
 		});
 	}
-	_remote.position = c.value(u"pos"_q).toDouble();
 	_remote.duration = c.value(u"dur"_q).toDouble();
 	_remote.playing = c.value(u"play"_q).toBool();
-	_remote.at = TimeId(c.value(u"at"_q).toDouble());
-	_remote.atMs = qint64(c.value(u"atms"_q).toDouble());
-	_remote.receivedAt = base::unixtime::now();
-	_remote.receivedMs = SyncedMs();
-	_remote.received = crl::now();
-	if (c.contains(u"lk"_q)) {
+	if (!keepSeek) {
+		_remote.position = c.value(u"pos"_q).toDouble();
+		_remote.at = TimeId(c.value(u"at"_q).toDouble());
+		_remote.atMs = qint64(c.value(u"atms"_q).toDouble());
+		_remote.receivedAt = base::unixtime::now();
+		_remote.receivedMs = SyncedMs();
+		_remote.received = crl::now();
+	}
+	if (c.contains(u"lk"_q) && !older(_likeSeq)) {
 		_remote.liked = c.value(u"lk"_q).toBool();
+	}
+	if (c.contains(u"rp"_q) && !older(_repeatSeq)) {
+		const auto mode = c.value(u"rp"_q).toInt()
+			? Media::RepeatMode::One
+			: Media::RepeatMode::None;
+		auto &settings = Core::App().settings();
+		if (settings.playerRepeatMode() != mode) {
+			_applyingRepeat = true;
+			settings.setPlayerRepeatMode(mode);
+			_applyingRepeat = false;
+		}
 	}
 	// v1.6: the host shows another "For you" than this one: sent again
 	// (once in 5 s, only the final list here).
@@ -1977,6 +2104,10 @@ QString Manager::currentKey() const {
 }
 
 void Manager::lockFor(const QString &command, double value) {
+	const auto move = (command == u"load"_q)
+		|| (command == u"jump"_q)
+		|| (command == u"next"_q)
+		|| (command == u"prev"_q);
 	_lock = Lock{
 		.command = command,
 		.sent = crl::now(),
@@ -1984,8 +2115,9 @@ void Manager::lockFor(const QString &command, double value) {
 		.key = currentKey(),
 		.position = value,
 		.playing = (command == u"play"_q),
+		.move = move,
 	};
-	_lockTimer.callOnce(kLockTimeout);
+	_lockTimer.callOnce(move ? kChoiceAckMax : kLockTimeout);
 }
 
 // A state came: is the command of the remote done there?
@@ -2005,24 +2137,51 @@ void Manager::checkLock() {
 		}
 	} else if (c == u"seek"_q) {
 		done = (std::abs(_remote.position - lock.position) < 5.);
-	} else if (c == u"jump"_q) {
-		done = (_remote.index == int(lock.position))
-			|| (currentKey() != lock.key);
+	} else if (lock.move) {
+		// v2.0: the host got the choice and its song really plays (the
+		// one chosen, or the next one when it was not found there).
+		done = (lock.seq > 0)
+			&& (_remote.ack >= lock.seq)
+			&& _remote.playing
+			&& !_remote.buffering;
 	} else {
 		done = (_remote.index != lock.index) || (currentKey() != lock.key);
 	}
-	// No visible change after a while (previous on the first song, the
-	// same song twice): any state then ends the wait.
-	if (done || crl::now() - lock.sent > kLockSettle) {
+	// No visible change after a while (the same position twice): any state
+	// then ends the wait; a chosen song waits until it plays (or 30 s).
+	if (done || (!lock.move && crl::now() - lock.sent > kLockSettle)) {
 		unlock();
 	}
 }
 
 void Manager::unlock() {
 	_lockTimer.cancel();
-	if (base::take(_lock)) {
-		changed();
+	const auto lock = base::take(_lock);
+	if (!lock) {
+		return;
 	}
+	if (lock->move
+		&& lock->seq > 0
+		&& _remote.ack < lock->seq
+		&& _beforeChosen) {
+		// v2.0: the host never applied the choice: what it really plays is
+		// shown again, not the chosen song as if it played.
+		CastLog(u"choice s=%1 not applied there (ack %2): back"_q
+			.arg(lock->seq)
+			.arg(_remote.ack));
+		const auto skipped = base::take(_skippedState);
+		const auto ack = _remote.ack;
+		_remote = *base::take(_beforeChosen);
+		_remote.ack = ack;
+		if (!skipped.isEmpty()) {
+			_remote.lastSequence = qint64(skipped.value(u"s"_q).toDouble()) - 1;
+			handleState(_linkId, skipped);
+			return;
+		}
+	}
+	_beforeChosen = std::nullopt;
+	_skippedState = QJsonObject();
+	changed();
 }
 
 // The messages of the songs are fetched once (for the covers and the
@@ -2087,7 +2246,14 @@ RemoteState Manager::remoteState() const {
 	result.position = crl::time(position * 1000);
 	result.playing = _remote.playing;
 	result.liked = _remote.liked;
-	result.locked = _lock.has_value();
+	result.locked = false; // v2.0: the controls never wait
+	result.starting = _lock.has_value() && _lock->move;
+	if (result.starting) {
+		// Nothing sounds there yet: every player (the karaoke, the media
+		// keys) shows the chosen song at its start, not running.
+		result.position = 0;
+		result.playing = false;
+	}
 	return result;
 }
 
@@ -2114,6 +2280,18 @@ void Manager::handleCommand(const QString &from, const QJsonObject &c) {
 		// v1.5: the remote's queue differs: the whole one again.
 		CastLog(u"sync: the full state"_q);
 		_lastSentQueue = QJsonArray();
+	} else if (what == u"repeat"_q) {
+		// v2.0: the repeat button of the remote.
+		const auto mode = CommandValue(c)
+			? Media::RepeatMode::One
+			: Media::RepeatMode::None;
+		auto &settings = Core::App().settings();
+		if (settings.playerRepeatMode() != mode) {
+			_applyingRepeat = true;
+			settings.setPlayerRepeatMode(mode);
+			_applyingRepeat = false;
+			Core::App().saveSettingsDelayed();
+		}
 	} else if (what == u"like"_q) {
 		// The heart of the remote: as the own heart of this device.
 		const auto state = Media::Player::instance()->getState(Type::Song);
@@ -2351,6 +2529,11 @@ void Manager::sendState() {
 		now.document && _session->data().savedMusic().has(now.document));
 	// v1.7: the highest "s" of the remote applied here.
 	command.insert(u"ack"_q, _ackIn);
+	command.insert(
+		u"rp"_q,
+		(Core::App().settings().playerRepeatMode() == Media::RepeatMode::One)
+			? 1
+			: 0);
 	_stateInFlight = true;
 	_stateDirty = false;
 	_lastStateAt = crl::now();
@@ -2687,8 +2870,9 @@ void Manager::castTo(const QString &id) {
 }
 
 void Manager::command(const QString &c, double value) {
-	if (_mode != Mode::Remote || _lock) {
-		// Until the host confirms the last command, nothing more goes.
+	if (_mode != Mode::Remote) {
+		// v2.0: a command is never held back by the one before it (the
+		// newer one of the same kind replaces it on the way).
 		return;
 	} else if (c == u"jump"_q && _remote.hasNow && !_remote.queueOk) {
 		// The queue here is not the host's: the index would be wrong.
@@ -2709,6 +2893,22 @@ void Manager::command(const QString &c, double value) {
 		_remote.received = crl::now();
 	} else if (c == u"jump"_q) {
 		command.insert(u"i"_q, int(value));
+	}
+	if ((c == u"jump"_q || c == u"next"_q || c == u"prev"_q)
+		&& _remote.queueOk
+		&& !_remote.queue.isEmpty()) {
+		// v2.0: the chosen song shows at once (previous after the first
+		// seconds starts the same song again, as the players do).
+		const auto to = (c == u"jump"_q)
+			? int(value)
+			: (c == u"next"_q)
+			? (_remote.index + 1)
+			: (remotePosition() > 3.)
+			? _remote.index
+			: (_remote.index - 1);
+		if (to >= 0 && to < _remote.queue.size()) {
+			showChosen(to);
+		}
 	} else if (c == u"play"_q || c == u"pause"_q) {
 		// Shown at once (next / previous / jump wait for the state of the
 		// host, the song shown does not run ahead).
@@ -2718,7 +2918,10 @@ void Manager::command(const QString &c, double value) {
 		_remote.received = crl::now();
 		_remote.playing = (c == u"play"_q);
 	}
-	sendAcked(command);
+	const auto seq = sendAcked(command);
+	if (_lock) {
+		_lock->seq = seq;
+	}
 	changed();
 }
 
@@ -2727,7 +2930,7 @@ void Manager::like(bool liked) {
 	if (_mode != Mode::Remote || _remote.index < 0) {
 		return;
 	}
-	sendAcked(QJsonObject{
+	_likeSeq = sendAcked(QJsonObject{
 		{ u"t"_q, u"cmd"_q },
 		{ u"to"_q, _linkId },
 		{ u"c"_q, u"like"_q },

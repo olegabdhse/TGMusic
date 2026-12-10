@@ -2864,6 +2864,13 @@ public:
 
 	void setData(Data data) {
 		_data = std::move(data);
+		// v2.0: the live wave card (drawn by the video card over the
+		// window) goes before the repaint of a playlist or the search, not
+		// during it: hidden in the middle of the painting, its place showed
+		// the chats under the page for a frame.
+		if (_data.opened || !_data.query.isEmpty()) {
+			_visual->setShown(false);
+		}
 		_chatsPage = std::clamp(_chatsPage, 0, chatsPages() - 1);
 		resizeToWidth(width());
 		update();
@@ -4818,10 +4825,12 @@ public:
 			removeFromOpened(track);
 		};
 		_home->closePlaylist = [=] {
-			updateHome([](MusicHome::Data &data) {
-				data.opened = std::nullopt;
+			switchSection(-1, [&] {
+				updateHome([](MusicHome::Data &data) {
+					data.opened = std::nullopt;
+				});
+				setPlaylistMode(false);
 			});
-			setPlaylistMode(false);
 		};
 		_side->play = _home->play;
 		_side->previous = [=] { playPrevious(); };
@@ -5131,6 +5140,7 @@ public:
 			return;
 		}
 		index = std::clamp(index, 0, int(tracks.size()) - 1);
+		orderWithHistory(tracks, index);
 		_unshuffled.clear();
 		_queue = std::move(tracks);
 		_retriedIndex = -1;
@@ -5435,7 +5445,17 @@ private:
 		// New songs on the shelves are shown once their covers are ready
 		// (3 s at most), as the swap of "For you" does: never a tile that
 		// gets its cover a moment later.
-		if (_cacheLoaded && !coversReady(_home->data(), data)) {
+		// v2.0: a playlist opened or closed shows at once: the wait for the
+		// covers of the shelves left the old page (the chats shelves) on
+		// the screen of the playlist for up to 3 s.
+		const auto openedKey = [](const MusicHome::Data &data) {
+			return data.opened
+				? (data.opened->title + QChar(1) + QString::number(data.opened->deezerId))
+				: QString();
+		};
+		const auto pageChanged = (openedKey(_home->data()) != openedKey(data))
+			|| (_homePending && openedKey(*_homePending) != openedKey(data));
+		if (_cacheLoaded && !pageChanged && !coversReady(_home->data(), data)) {
 			if (!_homePending) {
 				_homePendingSince = crl::now();
 			}
@@ -5611,6 +5631,8 @@ private:
 					auto now = MusicSide::Now();
 					now.remote = true;
 					now.locked = remote.locked;
+					// v2.0: chosen on this device, starting on the host.
+					now.pending = remote.starting;
 					now.title = track.title;
 					now.performer = track.performer;
 					now.cover = CoverOf(track);
@@ -6174,6 +6196,38 @@ private:
 	void preloadDocument(not_null<DocumentData*>, FullMsgId) {
 	}
 
+	// v2.0: one queue for "back" and "forward", the same in the app of the
+	// phone and the same for a cast (it only moves the sound): what really
+	// played before (the last 30 songs), then the chosen song and the list
+	// after it, then the songs of the list above it (the whole list still
+	// plays). "Back" goes to the song heard before, "forward" from there
+	// returns to the one left.
+	void orderWithHistory(std::vector<Track> &tracks, int &index) const {
+		if (index >= 0 && index < int(tracks.size())) {
+			const auto chosen = tracks[index];
+			auto ordered = std::vector<Track>();
+			if (_queueActive
+				&& _queueIndex >= 0
+				&& _queueIndex < int(_queue.size())) {
+				const auto from = std::max(0, _queueIndex - 29);
+				for (auto i = from; i <= _queueIndex; ++i) {
+					if (!SameEntry(_queue[i], chosen)) {
+						ordered.push_back(_queue[i]);
+					}
+				}
+			}
+			const auto start = int(ordered.size());
+			for (auto i = index; i != int(tracks.size()); ++i) {
+				ordered.push_back(tracks[i]);
+			}
+			for (auto i = 0; i != index; ++i) {
+				ordered.push_back(tracks[i]);
+			}
+			tracks = std::move(ordered);
+			index = start;
+		}
+	}
+
 	void playList(std::vector<Track> tracks, int index) {
 		// The remote of another device: nothing plays here, the list goes
 		// to that device and plays there.
@@ -6191,6 +6245,7 @@ private:
 			Cast::RemoteLoad(_session, std::move(songs), index);
 			return;
 		}
+		orderWithHistory(tracks, index);
 		_unshuffled.clear();
 		if (Shuffled() && index >= 0 && index + 1 < int(tracks.size())) {
 			_unshuffled = tracks;
@@ -6402,8 +6457,18 @@ private:
 	}
 
 	void playPrevious() {
-		if (_queueActive && _queueIndex > 0) {
-			playQueue(_queueIndex - 1);
+		if (_queueActive && _queueIndex >= 0) {
+			// As any player: after the first seconds "back" starts the song
+			// again; at the start, the song that played before it.
+			const auto state = Media::Player::instance()->getState(Type::Song);
+			const auto seconds = (state.frequency > 0)
+				? (state.position / double(state.frequency))
+				: 0.;
+			if (seconds > 3. || _queueIndex == 0) {
+				Media::Player::instance()->finishSeeking(Type::Song, 0.);
+			} else {
+				playQueue(_queueIndex - 1);
+			}
 		} else {
 			Media::Player::instance()->previous(Type::Song);
 		}
@@ -6489,6 +6554,21 @@ private:
 	}
 
 	void openPlaylist(Playlist playlist) {
+		switchSection(1, [&] {
+			openPlaylistNow(std::move(playlist));
+		});
+	}
+
+	// The sections change at once (a passage over the list drew a black
+	// square over the island on some systems).
+	void switchSection(int dir, Fn<void()> change) {
+		Q_UNUSED(dir);
+		_switching = true;
+		change();
+		_switching = false;
+	}
+
+	void openPlaylistNow(Playlist playlist) {
 		const auto id = playlist.deezerId;
 		if (playlist.label.isEmpty()) {
 			playlist.label = Window::Tr(u"ПЛЕЙЛИСТ"_q);
@@ -7403,6 +7483,14 @@ private:
 	}
 
 	void runSearchFor(const QString &query) {
+		// v2.0: into the search and back out of it: the light passage.
+		if (!_switching
+			&& (currentHome().query.isEmpty() != query.isEmpty())) {
+			switchSection(0, [&] {
+				runSearchFor(query);
+			});
+			return;
+		}
 		auto history = std::vector<Track>();
 		if (query.size() >= 2) {
 			for (const auto &track : _history) {
@@ -7795,6 +7883,7 @@ private:
 	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::ScrollArea> _scroll;
 	const not_null<MusicHome*> _home;
+	bool _switching = false;
 	object_ptr<MusicSide> _side;
 	base::Timer _searchTimer;
 
@@ -10134,9 +10223,15 @@ private:
 						_session,
 						remote.queue[remote.index]);
 					_active = true;
-					_pendingNow = false;
-					if (_spin.animating()) {
-						_spin.stop();
+					// v2.0: chosen here, starting on the host: the
+					// loading mark, as for a song chosen to play here.
+					_pendingNow = remote.starting;
+					if (!_pendingNow) {
+						if (_spin.animating()) {
+							_spin.stop();
+						}
+					} else if (!_spin.animating()) {
+						_spin.start();
 					}
 					_outside = false;
 					_id = FullMsgId();

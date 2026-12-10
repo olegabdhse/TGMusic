@@ -61,9 +61,12 @@ struct RemoteState {
 	// v1.5: the queue here does not match the song shown (asked again):
 	// the queue holds only that song, nothing to jump to.
 	bool queueStale = false;
-	// A command went to the host and its state did not confirm it yet:
-	// the controls are dimmed and do nothing.
+	// A command went to the host and its state did not confirm it yet.
+	// v2.0: the controls stay as they are (never dimmed, never deaf).
 	bool locked = false;
+	// v2.0: the chosen song is shown at once and starts there: the players
+	// show their loading mark until it really plays on the host.
+	bool starting = false;
 
 	[[nodiscard]] bool valid() const {
 		return (index >= 0) && (index < int(queue.size()));

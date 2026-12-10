@@ -246,6 +246,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             if (position < 0 || position >= items.size()) return;
             final Item item = items.get(position);
             if (item.type == TYPE_ROW) {
+                rememberTappedCover(view);
                 AndroidUtilities.hideKeyboard(searchField);
                 if (query.length() > 0) {
                     // As on the desktop: the search closes once a song is chosen; it plays alone, then "For you"
@@ -501,6 +502,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     /** dir: 1 a page opens, -1 it closes, 0 another state of the same place (search). */
     private void switchSection(int dir, Runnable change) {
         if (sectionAnimator != null) sectionAnimator.end();
+        // v2.0: the trace of the press goes at once, it does not stay on the new page for half a second
+        if (listView != null) {
+            listView.cancelClickRunnables(true);
+            listView.hideSelector(false);
+            clearPressed(listView);
+        }
         if (!animationsOn()) {
             change.run();
             return;
@@ -618,6 +625,89 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     }
 
     // The player shows or goes: the list follows it instead of jumping.
+    // v2.0: the cover of the chosen song flies into the player (when it shows that song within a few seconds).
+    private Bitmap tappedCover;
+    private final android.graphics.RectF tappedRect = new android.graphics.RectF();
+    private long tappedAt;
+
+    private void rememberTappedCover(View row) {
+        tappedCover = null;
+        if (root == null) return;
+        final BackupImageView image = findImage(row);
+        if (image == null || image.getWidth() <= 0) return;
+        final Bitmap bitmap = image.getImageReceiver().getBitmap();
+        if (bitmap == null || bitmap.isRecycled()) return;
+        final int[] at = new int[2], base = new int[2];
+        image.getLocationInWindow(at);
+        root.getLocationInWindow(base);
+        tappedRect.set(at[0] - base[0], at[1] - base[1], at[0] - base[0] + image.getWidth(), at[1] - base[1] + image.getHeight());
+        tappedCover = bitmap;
+        tappedAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    private static void clearPressed(View view) {
+        if (view.isPressed()) view.setPressed(false);
+        final android.graphics.drawable.Drawable background = view.getBackground();
+        if (background != null) background.jumpToCurrentState();
+        if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) clearPressed(group.getChildAt(i));
+        }
+    }
+
+    private static BackupImageView findImage(View view) {
+        if (view instanceof BackupImageView) return (BackupImageView) view;
+        if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                final BackupImageView found = findImage(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void flyTappedCover(View target, View player) {
+        final Bitmap bitmap = tappedCover;
+        tappedCover = null;
+        if (bitmap == null || bitmap.isRecycled() || root == null || !animationsOn()
+                || android.os.SystemClock.elapsedRealtime() - tappedAt > 4000) return;
+        final android.graphics.RectF from = new android.graphics.RectF(tappedRect);
+        target.setAlpha(0f);
+        root.post(() -> { // after the layout with the player in it
+            if (target.getWidth() <= 0 || bitmap.isRecycled()) {
+                target.setAlpha(1f);
+                return;
+            }
+            // where the cover will stand: the player unfolds from its top left corner, which does not move
+            final int[] at = new int[2], base = new int[2];
+            player.getLocationInWindow(at);
+            root.getLocationInWindow(base);
+            float x = at[0] - base[0], y = at[1] - base[1];
+            for (View v = target; v != player && v != null; v = (View) v.getParent()) {
+                x += v.getLeft();
+                y += v.getTop();
+            }
+            final ImageView flying = new ImageView(root.getContext());
+            flying.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            flying.setImageBitmap(bitmap);
+            roundCorners(flying, dp(10));
+            root.addView(flying, new FrameLayout.LayoutParams((int) from.width(), (int) from.height()));
+            flying.setPivotX(0);
+            flying.setPivotY(0);
+            flying.setTranslationX(from.left);
+            flying.setTranslationY(from.top);
+            flying.animate().translationX(x).translationY(y)
+                .scaleX(target.getWidth() / Math.max(1f, from.width()))
+                .scaleY(target.getHeight() / Math.max(1f, from.height()))
+                .setDuration(460).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .withEndAction(() -> {
+                    target.setAlpha(1f);
+                    root.removeView(flying);
+                }).start();
+        });
+    }
+
     private void slideList(float from) {
         if (listSlide != null) listSlide.cancel();
         if (!animationsOn() || from == 0) return;
@@ -814,7 +904,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         final ArrayList<MusicHub.Track> list = MusicCast.getInstance().forYou(hub);
         shownForYou = list;
         final Item title = add(TYPE_HEADER, TgLang.tr("Для вас"));
-        if (!list.isEmpty()) title.click = () -> openPage(TgLang.tr("Для вас"), null, list);
+        // v2.0: "Для вас" is not opened as a page (its few songs change as you listen); only its tiles play
         if (!list.isEmpty()) {
             add(TYPE_SHELF + PATTERN_BIG_FIRST, null).list = list;
         } else if (hub.forYouLoading || MusicCast.getInstance().isForYouShared()) {
@@ -906,6 +996,43 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         } else {
             view.setImageDrawable(null);
         }
+    }
+
+    // v2.0: a cover that comes or changes flows over the one before it, never a sharp swap.
+    static void smoothCovers(BackupImageView view) {
+        view.getImageReceiver().setCrossfadeWithOldImage(true);
+        view.getImageReceiver().setCrossfadeDuration(320);
+    }
+
+    // v2.0: what the view shows now melts away over what it shows next (a picture of it in its overlay: no layout).
+    static void melt(View view, long duration) {
+        if (view.getWidth() <= 0 || view.getHeight() <= 0) return;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) return;
+        final Bitmap picture;
+        try {
+            picture = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+            view.draw(new Canvas(picture));
+        } catch (Throwable e) {
+            return;
+        }
+        final android.graphics.drawable.BitmapDrawable old = new android.graphics.drawable.BitmapDrawable(view.getResources(), picture);
+        old.setBounds(0, 0, view.getWidth(), view.getHeight());
+        view.getOverlay().add(old);
+        final ValueAnimator fade = ValueAnimator.ofFloat(1f, 0f);
+        fade.setDuration(duration);
+        fade.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        fade.addUpdateListener(a -> {
+            old.setAlpha((int) (255 * (float) a.getAnimatedValue()));
+            view.invalidate();
+        });
+        fade.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                view.getOverlay().remove(old);
+                picture.recycle();
+            }
+        });
+        fade.start();
     }
 
     static void roundCorners(View view, float radius) {
@@ -1002,7 +1129,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            final float value = Math.max(0, Math.min(1, event.getX() / Math.max(1, getWidth())));
+            final float inset = dp(7);
+            final float value = Math.max(0, Math.min(1, (event.getX() - inset) / Math.max(1, getWidth() - 2 * inset)));
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     dragging = seeking = true;
@@ -1030,16 +1158,18 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         @Override
         protected void onDraw(@NonNull Canvas canvas) {
             final float cy = getHeight() / 2f, h = dp(dragging ? 5 : 3), r = h / 2f;
+            // v2.0: the line stands in by the knob's size: at 0:00 and at the end the knob is whole, not cut by the times
+            final float left = dp(7), right = getWidth() - dp(7);
             paint.setColor(back);
-            canvas.drawRoundRect(0, cy - r, getWidth(), cy + r, r, r, paint);
+            canvas.drawRoundRect(left, cy - r, right, cy + r, r, r, paint);
             if (startingSince != 0 && !dragging) {
-                org.telegram.ui.Components.CastStartingView.drawStartingLine(canvas, 0, cy - r, getWidth(), cy + r, front, startingSince);
+                org.telegram.ui.Components.CastStartingView.drawStartingLine(canvas, left, cy - r, right, cy + r, front, startingSince);
                 postInvalidateOnAnimation();
                 return;
             }
             paint.setColor(front);
-            final float x = getWidth() * progress;
-            if (x > 0) canvas.drawRoundRect(0, cy - r, x, cy + r, r, r, paint);
+            final float x = left + (right - left) * progress;
+            if (x > left) canvas.drawRoundRect(left, cy - r, x, cy + r, r, r, paint);
             canvas.drawCircle(x, cy, dp(dragging ? 7 : 5), paint);
         }
     }
@@ -1047,7 +1177,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     private class MiniPlayer extends LinearLayout {
         private final BackupImageView cover;
         private final TextView title, artist, position, duration;
-        private final ImageView playButton, repeatButton;
+        private final ImageView playButton, repeatButton, closeButton;
+        // v2.0: closed with the cross: the song paused and the player away, until a song plays again
+        private String closedKey;
+        private boolean hiding;
+        private FrameLayout coverBox;
         private final PlayPauseDrawable playDrawable;
         private final IconButton previous, next, heart;
         private final MusicCastButton castButton;
@@ -1066,11 +1200,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             top.setGravity(Gravity.CENTER_VERTICAL);
             addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            final FrameLayout coverBox = new FrameLayout(context);
+            coverBox = new FrameLayout(context);
             roundCorners(coverBox, dp(12));
             top.addView(coverBox, LayoutHelper.createLinear(52, 52));
             coverBox.addView(coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             cover = new BackupImageView(context);
+            smoothCovers(cover);
             coverBox.addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             starting = new org.telegram.ui.Components.CastStartingView(context);
             starting.setRadius(dp(12));
@@ -1130,6 +1265,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             });
             top.addView(next, LayoutHelper.createLinear(34, 40));
 
+            closeButton = new ImageView(context);
+            closeButton.setScaleType(ImageView.ScaleType.CENTER);
+            closeButton.setImageResource(R.drawable.ic_close_white);
+            closeButton.setOnClickListener(v -> closeByUser());
+            top.addView(closeButton, LayoutHelper.createLinear(32, 40));
+
             final LinearLayout bottom = new LinearLayout(context);
             bottom.setOrientation(HORIZONTAL);
             bottom.setGravity(Gravity.CENTER_VERTICAL);
@@ -1137,7 +1278,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             position = line(context, 11, false);
             bottom.addView(position, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
             line = new SeekLine(context);
-            bottom.addView(line, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 8, 0, 8, 0));
+            bottom.addView(line, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 2, 0, 2, 0));
             duration = line(context, 11, false);
             bottom.addView(duration, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
             castButton = new MusicCastButton(context, 17);
@@ -1154,17 +1295,101 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             setVisibility(GONE);
         }
 
+        // v2.0: the place of the player opens at once and the list below slides down by itself (one smooth move, no
+        // layout on every frame: that was the lag); the player unfolds from its top left corner, where the cover is.
         private void appear() {
-            if (getVisibility() == VISIBLE) return;
+            if (getVisibility() == VISIBLE && !hiding) return;
+            final boolean wasHidden = getVisibility() != VISIBLE || hiding;
+            hiding = false;
             setVisibility(VISIBLE);
-            if (!animationsOn()) return;
+            if (headerCast != null) headerCast.setVisibility(View.GONE);
+            if (!wasHidden) return;
+            if (!animationsOn()) {
+                resetLook();
+                return;
+            }
             animate().cancel();
+            setPivotX(0);
+            setPivotY(0);
             setAlpha(0f);
-            setScaleX(.94f);
-            setScaleY(.94f);
-            setTranslationY(-dp(8));
-            animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setStartDelay(0).setDuration(320)
-                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            setScaleX(.55f);
+            setScaleY(.55f);
+            reveal(0f);
+            animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(90).setDuration(420)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .setUpdateListener(a -> reveal(a.getAnimatedFraction()))
+                .withEndAction(this::resetLook).start();
+        }
+
+        private void disappear() {
+            if (getVisibility() != VISIBLE || hiding) return;
+            hiding = true;
+            if (!animationsOn()) {
+                hidden();
+                return;
+            }
+            animate().cancel();
+            setPivotX(0);
+            setPivotY(0);
+            animate().alpha(0f).scaleX(.55f).scaleY(.55f).setStartDelay(0).setDuration(240)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .setUpdateListener(a -> reveal(1f - a.getAnimatedFraction()))
+                .withEndAction(this::hidden).start();
+        }
+
+        // The card opens from the left to the right, as a drop growing out of the cover.
+        private void reveal(float t) {
+            final int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            final int min = dp(72);
+            setClipBounds(new android.graphics.Rect(0, 0, Math.min(w, (int) (min + (w - min) * t)), h));
+        }
+
+        private void hidden() {
+            if (!hiding) return;
+            hiding = false;
+            setVisibility(GONE);
+            resetLook();
+            if (headerCast != null) headerCast.setVisibility(View.VISIBLE);
+        }
+
+        private void resetLook() {
+            animate().setUpdateListener(null);
+            setClipBounds(null);
+            setAlpha(1f);
+            setScaleX(1f);
+            setScaleY(1f);
+        }
+
+        // The cross: the song pauses and the player goes away; it comes back when a song plays again.
+        private void closeByUser() {
+            final MusicCast cast = MusicCast.getInstance();
+            if (isRemote()) {
+                final MusicCast.Song song = cast.getShownSong();
+                closedKey = "r:" + (song != null ? song.artist + "|" + song.title : "");
+                cast.closePlayer(); // the pause with the cross: the player of the host goes away too
+            } else {
+                final MediaController controller = MediaController.getInstance();
+                final MessageObject playing = controller.getPlayingMessageObject();
+                if (playing != null && !controller.isMessagePaused()) controller.pauseMessage(playing);
+                closedKey = keyOf(playing);
+                cast.closePlayer(); // the host: its remote closes its player too
+            }
+            disappear();
+        }
+
+        private String keyOf(MessageObject message) {
+            return message != null && message.getDocument() != null ? "l:" + message.getDocument().id : "";
+        }
+
+        // Closed by the user and still the same paused song: the player stays away.
+        private boolean staysClosed(String key, boolean playing) {
+            if (closedKey == null) return false;
+            if (playing || !closedKey.equals(key)) {
+                closedKey = null;
+                return false;
+            }
+            return true;
         }
 
         private TextView line(Context context, int size, boolean bold) {
@@ -1191,6 +1416,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             previous.setColor(text);
             next.setColor(text);
             playButton.setColorFilter(new PorterDuffColorFilter(text, PorterDuff.Mode.SRC_IN));
+            closeButton.setColorFilter(new PorterDuffColorFilter(secondary, PorterDuff.Mode.SRC_IN));
             repeatButton.setColorFilter(new PorterDuffColorFilter(SharedConfig.repeatMode == 2 ? accent : secondary, PorterDuff.Mode.SRC_IN));
             castButton.setColors(secondary, accent);
             line.setColors(ColorUtils.setAlphaComponent(text, 40), accent);
@@ -1203,6 +1429,18 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
         // While this device is the remote of another one: the song of the host, its position, and the buttons control it.
         private String shownRemote;
+        private final Runnable localTicker = new Runnable() {
+            @Override
+            public void run() {
+                removeCallbacks(this);
+                if (isRemote()) return;
+                final long since = MusicCast.localStartingSince();
+                starting.setStarting(since != 0, isAttachedToWindow());
+                line.setStarting(since);
+                if (since != 0 && isAttachedToWindow()) postDelayed(this, 250);
+            }
+        };
+
         private final Runnable remoteTicker = new Runnable() {
             @Override
             public void run() {
@@ -1231,10 +1469,18 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             MusicCast.getInstance().removeListener(castListener);
             if (hub != null) hub.removeListener(coverListener);
             removeCallbacks(remoteTicker);
+            removeCallbacks(localTicker);
         }
 
         private void updateRemote() {
             final MusicCast cast = MusicCast.getInstance();
+            final MusicCast.Song closedSong = cast.getShownSong();
+            final String remoteKey = "r:" + (closedSong != null ? closedSong.artist + "|" + closedSong.title : "");
+            if (cast.isRemoteClosed() && closedKey == null) closedKey = remoteKey; // closed on the host
+            if (staysClosed(remoteKey, cast.isRemotePlaying() || cast.isRemotePending())) {
+                disappear();
+                return;
+            }
             appear();
             shown = null;
             // the chosen song shows at once, with the starting mark, until it plays on the other device
@@ -1277,8 +1523,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 return;
             }
             shownRemote = null;
-            starting.setStarting(false, false);
-            line.setStarting(0);
+            // v2.0: the song of this device loads (not heard yet): the same starting mark as for the other device
+            localTicker.run();
             artist.animate().cancel();
             title.animate().cancel();
             artist.setAlpha(1f);
@@ -1292,12 +1538,20 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             final MessageObject playing = controller.getPlayingMessageObject();
             if (playing == null || !playing.isMusic()) {
                 shown = null;
-                if (getVisibility() != GONE) setVisibility(GONE);
+                disappear();
+                return;
+            }
+            if (MusicCast.getInstance().isHostClosed() && closedKey == null && controller.isMessagePaused()) {
+                closedKey = keyOf(playing); // closed on the remote
+            }
+            if (staysClosed(keyOf(playing), !controller.isMessagePaused())) {
+                disappear();
                 return;
             }
             appear();
             final boolean same = shown != null && shown.getDocument() != null && playing.getDocument() != null && shown.getDocument().id == playing.getDocument().id;
             shown = playing;
+            if (!same) flyTappedCover(coverBox, this);
             // the cover is set again when one is found for the song a moment after it started
             final String known = hub.coverOf(playing);
             if (!same || !android.text.TextUtils.equals(known, shownCover)) {
@@ -1357,6 +1611,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             roundCorners(this, dp(14));
             addView(coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             cover = new BackupImageView(context);
+            smoothCovers(cover);
             addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             shade = new View(context);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0xCC000000, 0x00000000}));
@@ -1394,10 +1649,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
         private String coverShown; // the cover is asked only for a tile on the screen or close to it
 
-        void bind(MusicHub.Track value, ArrayList<MusicHub.Track> list, boolean near) {
+        void bind(MusicHub.Track value, ArrayList<MusicHub.Track> list, boolean near, boolean fade) {
             track = value;
             final String key = coverKey(value);
             if (!key.equals(bound)) {
+                if (fade && bound != null && coverShown != null) crossfade(); // a song swapped in the same shelf
                 bound = key;
                 title.setText(value.title);
                 subtitle.setText(value.artist);
@@ -1409,6 +1665,14 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             if (near) showCover();
             updateOnAir();
             setOnClickListener(v -> hub.play(list, value));
+        }
+
+        // v2.0: a tile that gets another song while it is on the screen flows from the old one into the new one: a picture of
+        // the old tile over it melts away (one bitmap and one alpha on the video card: nothing to lay out, no lag).
+        private void crossfade() {
+            // the picture of the old tile in its overlay, faded by a plain animator: it runs even while the list has the
+            // tile off the screen for a moment (an animation of a view did not start then, and the old song stayed on top)
+            melt(this, 520);
         }
 
         void showCover() {
@@ -1473,8 +1737,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             addView(grid, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        void bind(ArrayList<MusicHub.Track> list) {
-            grid.bind(list, getScrollX());
+        void bind(ArrayList<MusicHub.Track> list, String key) {
+            grid.bind(list, getScrollX(), key);
         }
 
         @Override
@@ -1501,7 +1765,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             }
         }
 
-        void bind(ArrayList<MusicHub.Track> list, int scrollX) {
+        private String shelfKey;
+
+        void bind(ArrayList<MusicHub.Track> list, int scrollX, String key) {
+            final boolean sameShelf = key != null && key.equals(shelfKey);
+            shelfKey = key;
             final int before = count;
             count = Math.min(SHELF_LIMIT, list.size());
             while (tiles.size() < count) {
@@ -1515,7 +1783,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             for (int i = 0; i < tiles.size(); i++) {
                 if (i < count) {
                     tiles.get(i).setVisibility(VISIBLE);
-                    tiles.get(i).bind(list.get(i), list, getPaddingLeft() + slots[i][0] < near);
+                    tiles.get(i).bind(list.get(i), list, getPaddingLeft() + slots[i][0] < near, sameShelf);
                 } else {
                     tiles.get(i).setVisibility(GONE);
                 }
@@ -1880,7 +2148,9 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             final Item item = items.get(position);
             if (revealArmed && item.type != TYPE_HEADER) revealed.add(holder.itemView);
             if (item.type >= TYPE_SHELF) {
-                ((Shelf) holder.itemView).bind(item.list);
+                // the shelf is known by the title above it: its tiles flow into new songs only within the same shelf
+                final String key = position > 0 ? items.get(position - 1).text : null;
+                ((Shelf) holder.itemView).bind(item.list, key);
                 return;
             }
             switch (item.type) {

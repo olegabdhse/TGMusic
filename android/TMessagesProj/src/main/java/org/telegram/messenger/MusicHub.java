@@ -704,6 +704,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         if (queue == null) return;
         final int index = queue.indexOf(playing);
         if (index < 0) return;
+        // v2.0: the next song is always loaded ahead, on mobile data too (the auto-download settings of Telegram's chats
+        // turned it off there, and every song started from nothing); the ones after it only where Telegram allows it.
         final boolean files = DownloadController.getInstance(account).canDownloadNextTrack();
         for (int step = 1; step <= PRELOAD_NEXT; step++) {
             final int i = index - step; // next goes down the list
@@ -714,7 +716,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             MusicLyrics.get(track.artist, track.title, track.duration * 1000L);
             track.coverBig = coverOf(next);
             preloadCover(track, () -> {});
-            if (!files) continue;
+            if (!files && step > 1) continue;
             final boolean local = !TextUtils.isEmpty(next.messageOwner.attachPath) && new File(next.messageOwner.attachPath).exists();
             if (!local && !FileLoader.getInstance(account).getPathToMessage(next.messageOwner).exists() && !isPreloaded(next)) {
                 MusicJournal.add("preload " + next.getFileName() + " (" + next.getMusicTitle() + ")");
@@ -776,6 +778,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                     + (d != null ? " | dc" + d.dc_id + " " + FileLoader.getInstance(account).queueSnapshot(d.dc_id) : ""));
         }
         checkStall(controller, playing, waiting, now);
+        if (waiting && waitingData && skipSlowStart(controller, playing, now)) return;
         if (waiting == waitingData) return;
         waitingData = waiting;
         if (waiting) {
@@ -829,6 +832,31 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         } finally {
             restartingLoad = false;
         }
+    }
+
+    // v2.0: a song that does not start (still at its first second after 20 s of waiting, less than half of it come) gives
+    // way to the next one of the queue, when that one is on the disk already: no long silence. Once per song.
+    private static final long SKIP_SLOW_MS = 20_000;
+    private String skippedSlow;
+
+    private boolean skipSlowStart(MediaController controller, MessageObject playing, long now) {
+        final String file = playing.getFileName();
+        if (now - waitingSince < SKIP_SLOW_MS || playing.audioPositionMs > 1500 || TextUtils.isEmpty(file) || file.equals(skippedSlow)) return false;
+        final long[] sizes = ImageLoader.getInstance().getFileProgressSizes(file);
+        if (sizes != null && sizes[1] > 0 && sizes[0] * 2 >= sizes[1]) return false; // more than half came: it starts soon
+        final ArrayList<MessageObject> queue = controller.getPlaylist();
+        final int index = queue.indexOf(playing);
+        if (index <= 0) return false;
+        final MessageObject next = queue.get(index - 1); // next goes down the list
+        if (next == null || next.getDocument() == null) return false;
+        final boolean ready = !TextUtils.isEmpty(next.messageOwner.attachPath) && new File(next.messageOwner.attachPath).exists()
+                || FileLoader.getInstance(account).getPathToMessage(next.messageOwner).exists();
+        if (!ready) return false;
+        skippedSlow = file;
+        MusicJournal.add("  skip slow start " + file + " after " + (now - waitingSince) / 1000 + "s, got "
+                + (sizes != null ? sizes[0] / 1024 + "/" + sizes[1] / 1024 + "K" : "?") + ": the next one is ready");
+        controller.playNextMessage();
+        return true;
     }
 
     // The old song's player is released a moment after the new one starts, and while it lives its stream asks Telegram for
@@ -2556,7 +2584,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             else controller.pauseMessage(playing);
             return;
         }
-        startQueue(list, track, 0, true);
+        startQueue(list, track, 0, true, true);
     }
 
     /**
@@ -2564,7 +2592,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
      * second of the song; paused when it was paused there.
      */
     public void playCast(ArrayList<Track> list, Track track, int seconds, boolean playing) {
-        startQueue(list, track, seconds, playing);
+        startQueue(list, track, seconds, playing, true); // the same queue as here: the cast only moves the sound
     }
 
     /** Cast: the music went to another device: a queue that is still being found does not start, nothing more is added. */
@@ -2573,11 +2601,26 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         toFind = new ArrayList<>();
     }
 
-        private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing) {
+    private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing, boolean keepHistory) {
         final MediaController controller = MediaController.getInstance();
         final int version = ++playVersion;
         final String shownCover = coverFor(track); // the picture its row showed
         final MessageObject interrupted = controller.getPlayingMessageObject();
+        // v2.0: one queue for "back" and "forward" (the same in the app of the computer): what really played before (the
+        // last 30 songs of our queue), then the chosen song and the list after it, then the songs of the list above it.
+        // "Back" goes to the song heard before, "forward" from there returns to the one left; the same for a cast (it only
+        // moves the sound). The playlist of the player is stored reversed: what played before stands after it.
+        final ArrayList<MessageObject> history = new ArrayList<>();
+        if (keepHistory && interrupted != null && controller.isMusicPageQueue()) {
+            final ArrayList<MessageObject> current = new ArrayList<>(controller.getPlaylist());
+            final int at = current.indexOf(interrupted);
+            if (at >= 0) {
+                for (int i = Math.min(current.size() - 1, at + 29); i >= at; i--) {
+                    final MessageObject m = current.get(i);
+                    if (m != null && m.isMusic()) history.add(m);
+                }
+            }
+        }
         resolve(track, true, () -> {
             if (version != playVersion) return;
             keepShownCover(track, shownCover);
@@ -2592,6 +2635,16 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             queuedTitles.clear();
             queuedFiles.clear();
             takeIntoQueue(track);
+            final ArrayList<MessageObject> ordered = new ArrayList<>();
+            for (MessageObject m : history) {
+                if (takeIntoQueue(fromMessage(m))) {
+                    // heard before: from its start when "back" comes to it
+                    m.audioProgress = 0;
+                    m.audioProgressSec = 0;
+                    m.forceSeekTo = -1;
+                    ordered.add(m);
+                }
+            }
             // v2.0: the song this choice cut off does not come back after it (it stood further in the chosen list)
             if (interrupted != null && interrupted.getDocument() != null && track.message.getDocument() != null
                     && interrupted.getDocument().id != track.message.getDocument().id) {
@@ -2599,7 +2652,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 interrupted.audioProgress = 0;
                 interrupted.audioProgressSec = 0;
             }
-            final ArrayList<MessageObject> ordered = new ArrayList<>();
+            final ArrayList<MessageObject> above = new ArrayList<>();
             final ArrayList<Track> missing = new ArrayList<>();
             boolean afterCurrent = false;
             for (Track t : list) {
@@ -2613,12 +2666,14 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                         t.message.audioProgress = 0;
                         t.message.audioProgressSec = 0;
                         t.message.forceSeekTo = -1;
-                        ordered.add(t.message);
+                        if (afterCurrent || !keepHistory) ordered.add(t.message);
+                        else above.add(t.message); // the list above the chosen song plays after the rest of it
                     }
                 } else if (afterCurrent && !queuedTitles.contains(titleKey(t))) {
                     missing.add(t);
                 }
             }
+            ordered.addAll(above);
             controller.setMusicPagePlaylist(ordered, track.message);
             if (!playing) controller.pauseMessage(track.message, false);
             toFind = missing;
@@ -2725,7 +2780,18 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     public boolean isFavorite(MessageObject message) {
         final TLRPC.Document document = message != null ? message.getDocument() : null;
-        return document != null && MessagesController.getInstance(account).getSavedMusicIds().ids.contains(document.id);
+        if (document == null) return false;
+        if (MessagesController.getInstance(account).getSavedMusicIds().ids.contains(document.id)) return true;
+        // v2.0: at once, from our own list of favorites kept on the device: the list of Telegram comes a moment later.
+        // The same song by name too (the file found for it may be another one than the saved).
+        final Track playing = fromMessage(message);
+        final String title = titleKey(playing), artist = normalize(mainArtistOf(playing));
+        for (Track t : favorites) {
+            final TLRPC.Document other = t.message != null ? t.message.getDocument() : null;
+            if (other != null && other.id == document.id) return true;
+            if (title.length() > 0 && title.equals(titleKey(t)) && artist.equals(normalize(mainArtistOf(t)))) return true;
+        }
+        return false;
     }
 
     /** Adds the song to the music in your profile (on top), or removes it. */
@@ -2743,9 +2809,16 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             final Track t = fromMessage(message);
             favorites.add(0, t);
         } else {
+            final Track removed = fromMessage(message);
+            final String title = titleKey(removed), artist = normalize(mainArtistOf(removed));
             for (int i = favorites.size() - 1; i >= 0; i--) {
-                final TLRPC.Document other = favorites.get(i).message != null ? favorites.get(i).message.getDocument() : null;
-                if (other != null && other.id == document.id) favorites.remove(i);
+                final Track t = favorites.get(i);
+                final TLRPC.Document other = t.message != null ? t.message.getDocument() : null;
+                final boolean sameName = title.length() > 0 && title.equals(titleKey(t)) && artist.equals(normalize(mainArtistOf(t)));
+                if (other != null && other.id == document.id || sameName) {
+                    if (other != null && other.id != document.id) MessagesController.getInstance(account).getSavedMusicIds().update(other.id, false);
+                    favorites.remove(i);
+                }
             }
         }
         writeFavorites();

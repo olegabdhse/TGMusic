@@ -12,6 +12,7 @@ class Show;
 
 namespace Main {
 class Account;
+class Session;
 } // namespace Main
 
 namespace Window {
@@ -42,6 +43,11 @@ void ShowVpnPayBox(std::shared_ptr<Ui::Show> show);
 // TGMusic cast relay: a POST to the access server with the code of this
 // device; status 0 when it did not answer (or the build has no server).
 [[nodiscard]] bool CastRelayAvailable();
+// v2.0: the relay does not know this device (no VPN binding: never bound,
+// a new code, the limit of devices, unbound in the bot): the bot is started
+// with "c_" + the code, the server notes it for the cast of this profile only
+// (apart from the VPN) and deletes the start. At most once in 10 minutes.
+void StartCastLink(not_null<Main::Session*> session);
 void CastRelayPost(
 	const QString &path,
 	QJsonObject body,

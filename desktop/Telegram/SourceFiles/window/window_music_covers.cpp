@@ -465,35 +465,91 @@ void Search(
 }
 
 // From the memory or the disk, never from the network.
+// v2.0: a cover on the disk is read and decoded off the main thread (a new
+// list read dozens of them one after another while painting: it hung);
+// meanwhile the key is pending (no search in the network), then Updates().
 [[nodiscard]] QImage CachedByKey(const QString &key) {
 	auto &state = Instance();
 	if (const auto i = state.byName.find(key); i != end(state.byName)) {
 		i->second.used = crl::now();
 		return i->second.image;
 	}
-	const auto path = CachePath(key);
-	if (!state.notOnDisk.contains(key)) {
-		if (QFile::exists(path)) {
-			auto image = QImage(path);
-			if (!image.isNull()) {
-				Store(key, image);
-				return state.byName[key].image;
-			}
+	if (!state.notOnDisk.contains(key) && !state.pending.contains(key)) {
+		const auto path = CachePath(key);
+		// A few at once (a frame's worth, ~10 ms in each 100 ms): the
+		// first look of a list has its covers, without the blink of empty
+		// tiles; the rest come from the other thread.
+		static auto windowStart = crl::time(0);
+		static auto spent = crl::time(0);
+		const auto now = crl::now();
+		if (now - windowStart > 100) {
+			windowStart = now;
+			spent = 0;
 		}
-		// Checked once, the disk is not asked on every paint.
-		state.notOnDisk.emplace(key);
+		if (spent < 10) {
+			const auto started = crl::now();
+			auto image = QFile::exists(path) ? QImage(path) : QImage();
+			spent += crl::now() - started;
+			if (image.isNull()) {
+				state.notOnDisk.emplace(key);
+				return QImage();
+			}
+			Store(key, std::move(image));
+			return state.byName[key].image;
+		}
+		state.pending.emplace(key);
+		crl::async([=] {
+			auto image = QFile::exists(path) ? QImage(path) : QImage();
+			if (!image.isNull()
+				&& (image.width() > kCoverSide
+					|| image.height() > kCoverSide)) {
+				image = image.scaled(
+					kCoverSide,
+					kCoverSide,
+					Qt::KeepAspectRatioByExpanding,
+					Qt::SmoothTransformation);
+			}
+			crl::on_main([=, image = std::move(image)]() mutable {
+				auto &state = Instance();
+				state.pending.remove(key);
+				if (image.isNull()) {
+					// Checked once, the disk is not asked again.
+					state.notOnDisk.emplace(key);
+				} else if (!state.byName.contains(key)) {
+					Store(key, std::move(image));
+				}
+				state.updates.fire({});
+			});
+		});
 	}
 	return QImage();
+}
+
+// v2.0: the key of a song's name is made once (two regular expressions on
+// each name of each tile on each paint were a part of the lags).
+[[nodiscard]] const QString &KeyOfTags(
+		const QString &performerTag,
+		const QString &titleTag) {
+	static auto keys = base::flat_map<QString, QString>();
+	const auto tags = performerTag + QChar(1) + titleTag;
+	if (const auto i = keys.find(tags); i != end(keys)) {
+		return i->second;
+	}
+	if (keys.size() > 20000) {
+		keys.clear();
+	}
+	const auto [performer, title] = SongName(performerTag, titleTag);
+	return keys.emplace(
+		tags,
+		title.trimmed().isEmpty() ? QString() : KeyFor(performer, title)
+	).first->second;
 }
 
 } // namespace
 
 QImage Cached(const QString &performerTag, const QString &titleTag) {
-	const auto [performer, title] = SongName(performerTag, titleTag);
-	if (title.trimmed().isEmpty()) {
-		return QImage();
-	}
-	return CachedByKey(KeyFor(performer, title));
+	const auto key = KeyOfTags(performerTag, titleTag);
+	return key.isEmpty() ? QImage() : CachedByKey(key);
 }
 
 void Remember(
@@ -522,15 +578,15 @@ void Remember(
 QImage GetByName(const QString &performerTag, const QString &titleTag) {
 	// No tags, only a file name like "Artist - Title": split it, else
 	// the search looked for "artist title" as a title and found nothing.
-	const auto [performer, title] = SongName(performerTag, titleTag);
-	if (title.trimmed().isEmpty()) {
+	const auto key = KeyOfTags(performerTag, titleTag);
+	if (key.isEmpty()) {
 		return QImage();
 	}
 	auto &state = Instance();
-	const auto key = KeyFor(performer, title);
 	if (const auto cached = CachedByKey(key); !cached.isNull()) {
 		return cached;
 	}
+	const auto [performer, title] = SongName(performerTag, titleTag);
 	if (state.pending.contains(key) || KnownMissing(key)) {
 		return QImage();
 	}

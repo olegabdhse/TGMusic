@@ -461,6 +461,70 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         return remoteIndex;
     }
 
+    // v2.0: the cross of a player closes it on both devices of a cast: the song pauses, and the players go away there and
+    // here until a song plays again. The remote sends a pause with "x"; the host tells it in its state ("x").
+    private boolean hostClosed, remoteClosed;
+
+    /** The cross of the player of this device. */
+    public void closePlayer() {
+        if (role == REMOTE) {
+            remoteClosed = true;
+            closeNext = true;
+            remoteCommand("pause", 0);
+            closeNext = false;
+            changed();
+        } else if (role == HOST) {
+            hostClosed = true;
+            scheduleState();
+            changed();
+        }
+    }
+
+    private boolean closeNext;
+
+    // v2.0: the repeat of the song is one for both devices of a cast (the same in the app of the computer): the button
+    // of the remote tells the host ("repeat"), the host tells it in its state ("rp": 1 the song again, 0 off).
+    private boolean applyingRepeat;
+    private long repeatSentAt;
+
+    public void onRepeatChanged() {
+        if (applyingRepeat) return;
+        if (role == HOST) {
+            scheduleState();
+        } else if (role == REMOTE) {
+            final JSONObject o = command(linkAccount, "cmd", peerId);
+            try {
+                o.put("c", "repeat");
+                o.put("val", SharedConfig.repeatMode == 2 ? 1 : 0);
+            } catch (Exception ignore) {
+            }
+            repeatSentAt = SystemClock.elapsedRealtime();
+            sendPending(o);
+        }
+    }
+
+    private void applyRepeat(boolean one) {
+        final int mode = one ? 2 : 0;
+        if ((SharedConfig.repeatMode == 2) == one) return;
+        applyingRepeat = true;
+        try {
+            SharedConfig.setRepeatMode(mode);
+        } finally {
+            applyingRepeat = false;
+        }
+        changed();
+    }
+
+    /** The host: its player was closed by the cross (here or on the remote) and nothing plays since. */
+    public boolean isHostClosed() {
+        return role == HOST && hostClosed;
+    }
+
+    /** The remote: the player of the host was closed by a cross. */
+    public boolean isRemoteClosed() {
+        return role == REMOTE && remoteClosed && !remotePlaying;
+    }
+
     public boolean isRemotePlaying() {
         if (pendingSong != null) return pendingWantPlay;
         return remotePlaying;
@@ -933,6 +997,21 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     // ones (who, here, cast, accept, decline, bye) go both ways, so a device that does not poll still gets them; a failed
     // send goes through Telegram. Without the server (no binding, other builds) everything is as before.
     private static final long RELAY_OK_MS = 45_000;
+    // v2.0: in the background the relay is still read for a while (a request to connect comes there at once), and again
+    // after a push (the server wakes the device by a message of its bot when the request finds it not reading)
+    private static final long RELAY_BACKGROUND_MS = 10 * 60_000, RELAY_WAKE_MS = 2 * 60_000;
+    private volatile long relayAwakeUntil;
+    private boolean relayWasPaused;
+
+    /** v2.0: a push came (the app may have been started by it): the relay is read for a while to take the request. */
+    public static void wake() {
+        try {
+            final MusicCast cast = getInstance();
+            cast.relayAwakeUntil = Math.max(cast.relayAwakeUntil, SystemClock.elapsedRealtime() + RELAY_WAKE_MS);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
     private volatile boolean relayBound = true;
     private volatile long relayOkAt;
     private volatile java.util.Set<String> relayOnline = new java.util.HashSet<>();
@@ -954,9 +1033,15 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private void relayLoop() {
         long after = -1, backoff = 2000;
         boolean wasOk = false;
+        int lastStatus = -1;
         while (true) {
             try {
-                if (relayRole == IDLE && ApplicationLoader.mainInterfacePaused) { // nobody needs it now
+                final boolean paused = ApplicationLoader.mainInterfacePaused;
+                if (paused && !relayWasPaused) {
+                    relayAwakeUntil = Math.max(relayAwakeUntil, SystemClock.elapsedRealtime() + RELAY_BACKGROUND_MS);
+                }
+                relayWasPaused = paused;
+                if (relayRole == IDLE && paused && SystemClock.elapsedRealtime() > relayAwakeUntil) { // nobody needs it now
                     Thread.sleep(2000);
                     continue;
                 }
@@ -964,15 +1049,25 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 final int status = answer != null ? answer.optInt("_status") : 0;
                 if (status != 200) {
                     relayOkAt = 0;
+                    if (status != lastStatus) {
+                        final String why = status == 0 ? TgVpnAccess.castError : String.valueOf(status);
+                        AndroidUtilities.runOnUIThread(() -> journal("relay fails: " + why));
+                    }
+                    lastStatus = status;
                     if (wasOk) {
                         wasOk = false;
                         AndroidUtilities.runOnUIThread(() -> journal("relay lost (" + status + ")"));
                     }
-                    if (status == 403) relayBound = false;
-                    Thread.sleep(status == 403 ? 60_000 : backoff);
+                    if (status == 403) {
+                        // v2.0: not known to the relay: the device is noted for the cast by the bot (apart from the VPN)
+                        relayBound = false;
+                        AndroidUtilities.runOnUIThread(() -> TgVpnAccess.startCastLink(UserConfig.selectedAccount));
+                    }
+                    Thread.sleep(status == 403 ? 15_000 : backoff);
                     backoff = Math.min(backoff * 2, 60_000);
                     continue;
                 }
+                lastStatus = status;
                 relayBound = true;
                 relayOkAt = SystemClock.elapsedRealtime();
                 backoff = 2000;
@@ -1163,6 +1258,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             if ("fy".equals(type)) scheduleState(); // the ack goes soon (a cmd schedules its state anyway)
         }
         if (fromPeer && role == REMOTE) heardHost(); // any message of the host counts, not only a state
+        if (fromPeer && role == HOST) {
+            remoteHeardAt = SystemClock.elapsedRealtime();
+            remoteAskedAt = 0;
+        }
         switch (type) {
             case "who":
                 answerWho(account, from);
@@ -1740,6 +1839,8 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         final boolean keepPos = keepPlay || seekSeq > 0 && ack < seekSeq && nowLocal - seekSeqAt < OPTIMISTIC_MS;
         remoteDuration = o.optInt("dur");
         if (!keepPlay) remotePlaying = o.optBoolean("play");
+        remoteClosed = o.optBoolean("x") && !remotePlaying;
+        if (o.has("rp") && SystemClock.elapsedRealtime() - repeatSentAt > 4000) applyRepeat(o.optInt("rp") != 0);
         // the heart of this device stays until the host applied it: an older state must not flip it back
         if (!(likeSeq > 0 && ack < likeSeq && nowLocal - likeSeqAt < OPTIMISTIC_MS)) remoteLiked = o.optBoolean("lk");
         remoteAt = o.optLong("at");
@@ -1799,6 +1900,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             // the other side drop the command as one of an old version)
             if ("seek".equals(what) || "like".equals(what)) o.put("val", value);
             if ("jump".equals(what)) o.put("i", value);
+            if (closeNext && "pause".equals(what)) o.put("x", 1);
         } catch (Exception ignore) {
         }
         if ("like".equals(what)) { // the heart answers at once, the state confirms it
@@ -1878,6 +1980,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         if (role != IDLE) journal("link end (" + reason + ") with " + peerName + " as " + (role == HOST ? "host" : "remote"));
         role = IDLE;
         relayRole = role;
+        hostClosed = remoteClosed = false;
         pendingCmds.clear();
         pendingSince.clear(); pendingLast.clear(); pendingSends.clear();
         AndroidUtilities.cancelRunOnUIThread(resendTick);
@@ -2092,6 +2195,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         if (fy != null) takeForYou(account, forYouFrom(fy)); // the "For you" of the device that controls this one
         hostStarting = true;
         hostStartedAt = SystemClock.elapsedRealtime();
+        remoteHeardAt = hostStartedAt;
+        remoteSeenOnlineAt = 0;
+        remoteAskedAt = 0;
         AndroidUtilities.cancelRunOnUIThread(lost);
         AndroidUtilities.cancelRunOnUIThread(heartbeat);
         AndroidUtilities.runOnUIThread(heartbeat, HEARTBEAT_MS);
@@ -2127,9 +2233,47 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     private final Runnable heartbeat = () -> {
         if (role != HOST) return;
+        if (remoteGone()) return;
         AndroidUtilities.runOnUIThread(this.heartbeat, HEARTBEAT_MS); // a sent state sets the next one by itself
         sendState();
     };
+
+    // v2.0: the remote that went away (its app closed, the computer asleep, the line cut) does not leave this device in
+    // the cast for hours: while our server works, a remote that has not asked it for messages for 3 minutes and has sent
+    // nothing is asked once ("who", answered by "here"); with no answer in 40 s the cast ends here.
+    private static final long REMOTE_QUIET_MS = 180_000, REMOTE_ASK_MS = 40_000;
+    private long remoteHeardAt, remoteAskedAt, remoteSeenOnlineAt;
+
+    private boolean remoteGone() {
+        final long now = SystemClock.elapsedRealtime();
+        if (remoteHeardAt == 0) remoteHeardAt = now;
+        final boolean relayWorks = relayUsable() && now - relayOkAt < 60_000;
+        if (!relayWorks) return false; // nothing to judge by: the link stays
+        if (peerId != null && relayOnline.contains(peerId)) remoteSeenOnlineAt = now;
+        if (remoteSeenOnlineAt == 0) remoteSeenOnlineAt = now;
+        final long quiet = now - Math.max(remoteHeardAt, remoteSeenOnlineAt);
+        if (quiet < REMOTE_QUIET_MS) return false;
+        if (remoteAskedAt == 0) {
+            remoteAskedAt = now;
+            journal("remote silent " + quiet / 1000 + "s and not on the relay: asking");
+            final JSONObject o = command(linkAccount, "who", null);
+            try {
+                o.put("n", deviceName());
+                o.put("p", "android");
+            } catch (Exception ignore) {
+            }
+            send(linkAccount, o);
+            AndroidUtilities.cancelRunOnUIThread(this.heartbeat);
+            AndroidUtilities.runOnUIThread(this.heartbeat, REMOTE_ASK_MS);
+            return true;
+        }
+        if (now - remoteAskedAt < REMOTE_ASK_MS) return false;
+        final String name = peerName;
+        endLink("remote lost");
+        toast(text("Связь с %1 потеряна", name));
+        changed();
+        return true;
+    }
 
     private final Runnable stateSoon = this::sendState;
 
@@ -2149,7 +2293,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         public void run() {
             AndroidUtilities.cancelRunOnUIThread(this);
             if (role != HOST) return;
-            if (isMusicPlaying() && MediaController.getInstance().isBuffering()) {
+            if (soundStarting(MediaController.getInstance().getPlayingMessageObject())) {
                 AndroidUtilities.runOnUIThread(this, 250);
             } else {
                 scheduleState();
@@ -2271,6 +2415,40 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         AndroidUtilities.runOnUIThread(heartbeat, isMusicPlaying() ? HEARTBEAT_PLAYING_MS : HEARTBEAT_MS);
     }
 
+    // v2.0: the song is heard only once its position moves: the player is "playing" (and not buffering) a moment
+    // before the sound comes (the file opens, the decoder starts); the remote shows it playing only from then.
+    private MessageObject soundSong;
+    private long soundFirstMs = -1, soundSince;
+    private boolean soundOn;
+    private static final long SOUND_WAIT_MAX_MS = 8000;
+
+    /** v2.0: the song of this device starts and is not heard yet (the file loads, the player buffers): since when, else 0. */
+    public static long localStartingSince() {
+        final MusicCast cast = getInstance();
+        return cast.soundStarting(MediaController.getInstance().getPlayingMessageObject()) ? cast.soundSince : 0;
+    }
+
+    private boolean soundStarting(MessageObject playing) {
+        if (!isMusicPlaying() || playing == null) return false;
+        final MediaController controller = MediaController.getInstance();
+        if (controller.isBuffering()) return true;
+        final long ms = controller.getProgressMs(playing);
+        if (playing != soundSong) {
+            soundSong = playing;
+            soundFirstMs = ms;
+            soundSince = SystemClock.elapsedRealtime();
+            soundOn = false;
+        }
+        if (!soundOn) {
+            if (soundFirstMs < 0) soundFirstMs = ms;
+            if ((ms >= 0 && soundFirstMs >= 0 && ms > soundFirstMs + 150)
+                    || SystemClock.elapsedRealtime() - soundSince > SOUND_WAIT_MAX_MS) {
+                soundOn = true;
+            }
+        }
+        return !soundOn;
+    }
+
     /** pos (fractional seconds), atms, dur (never 0 when the song knows its length), play, lk. */
     private void putPlayback(JSONObject o, MessageObject playing) throws org.json.JSONException {
         final MediaController controller = MediaController.getInstance();
@@ -2292,7 +2470,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         o.put("pos", Math.round(pos * 10) / 10.0);
         o.put("atms", ConnectionsManager.getInstance(linkAccount).getCurrentTimeMillis());
         o.put("dur", Math.max(0, duration));
-        final boolean starting = isMusicPlaying() && MediaController.getInstance().isBuffering();
+        final boolean starting = soundStarting(playing);
         o.put("play", isMusicPlaying() && !starting); // v2.0: the remote's seconds run only when the sound does
         if (starting) {
             o.put("buf", true);
@@ -2300,6 +2478,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             AndroidUtilities.runOnUIThread(bufferWatch, 250);
         }
         o.put("lk", liked);
+        if (isMusicPlaying()) hostClosed = false;
+        if (hostClosed) o.put("x", true);
+        o.put("rp", SharedConfig.repeatMode == 2 ? 1 : 0);
     }
 
     /** The value of a seek / like: "val" since v2.0 ("v" is the version of the protocol, old senders overwrote it). */
@@ -2316,6 +2497,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 break;
             case "pause":
                 if (playing != null && !controller.isMessagePaused()) controller.pauseMessage(playing);
+                if (o.optInt("x") != 0) {
+                    hostClosed = true; // the cross of the remote: the player goes away here too
+                    changed();
+                }
                 break;
             case "next":
                 controller.playNextMessage();
@@ -2330,6 +2515,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 break;
             case "jump":
                 controller.playFromPlayOrder(o.optInt("i") + sentOffset);
+                break;
+            case "repeat":
+                applyRepeat(valueOf(o) != 0);
+                scheduleState();
                 break;
             case "like":
                 // the same as the heart here: the song goes to the saved music or out of it; the state tells the new heart
