@@ -13613,6 +13613,11 @@ public class MessagesController extends BaseController implements NotificationCe
         if (user == null) {
             return;
         }
+        // TGMusic: an invite to the VPN subscription joins this device instead of starting the bot
+        if (botHash != null && botHash.startsWith("i_") && TgVpnAccess.isAccessBot(user.username)) {
+            AndroidUtilities.runOnUIThread(() -> TgVpnAccess.joinInvite(org.telegram.ui.LaunchActivity.instance, botHash.substring(2)));
+            return;
+        }
         TLRPC.TL_messages_startBot req = new TLRPC.TL_messages_startBot();
         req.bot = getInputUser(user);
         req.peer = getInputPeer(user.id);

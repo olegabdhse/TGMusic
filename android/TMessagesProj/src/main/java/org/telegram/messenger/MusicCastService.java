@@ -37,6 +37,8 @@ public class MusicCastService extends Service {
     private static boolean starting;
 
     private MediaSessionCompat session;
+    // v2.1: the volume of the host: the volume keys and the system's volume panel move it while this device is a remote
+    private androidx.media.VolumeProviderCompat volumeProvider;
 
     /** Called on every change of the cast: starts, refreshes or stops the notification. */
     public static void update() {
@@ -98,6 +100,7 @@ public class MusicCastService extends Service {
                 } catch (Exception ignore) {
                 }
                 session = null;
+                volumeProvider = null;
             }
             return;
         }
@@ -135,6 +138,22 @@ public class MusicCastService extends Service {
                     MusicCast.getInstance().disconnect();
                 }
             });
+            volumeProvider = new androidx.media.VolumeProviderCompat(androidx.media.VolumeProviderCompat.VOLUME_CONTROL_ABSOLUTE, 100,
+                    (int) Math.round(MusicCast.getInstance().getVolume() * 100)) {
+                @Override
+                public void onSetVolumeTo(int volume) {
+                    MusicCast.getInstance().setVolume(volume / 100.0);
+                    setCurrentVolume(Math.max(0, Math.min(100, volume)));
+                }
+
+                @Override
+                public void onAdjustVolume(int direction) {
+                    if (direction == 0) return;
+                    MusicCast.getInstance().volumeKey(direction > 0);
+                    setCurrentVolume((int) Math.round(MusicCast.getInstance().getVolume() * 100));
+                }
+            };
+            session.setPlaybackToRemote(volumeProvider);
             session.setActive(true);
         } catch (Exception e) {
             FileLog.e(e);
@@ -238,6 +257,10 @@ public class MusicCastService extends Service {
     }
 
     private void refresh() {
+        if (volumeProvider != null && MusicCast.getInstance().getRole() == MusicCast.REMOTE) {
+            final int volume = (int) Math.round(MusicCast.getInstance().getVolume() * 100);
+            if (volumeProvider.getCurrentVolume() != volume) volumeProvider.setCurrentVolume(volume);
+        }
         try {
             ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, build());
         } catch (Exception e) {

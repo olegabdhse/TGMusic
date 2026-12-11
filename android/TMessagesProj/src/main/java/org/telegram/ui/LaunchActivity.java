@@ -4155,6 +4155,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         boolean openDirect,
         byte[] pollOptionId
     ) {
+        // TGMusic: an invite to the VPN subscription of another device is for this device, not a start of the bot
+        if (username != null && botUser != null && botUser.startsWith("i_") && org.telegram.messenger.TgVpnAccess.isAccessBot(username)) {
+            if (progress != null) progress.end();
+            org.telegram.messenger.TgVpnAccess.joinInvite(this, botUser.substring(2));
+            return;
+        }
         if (state == 0 && ChatActivity.SCROLL_DEBUG_DELAY && progress != null) {
             Runnable runnable = () -> runLinkRequest(intentAccount, username, group, sticker, emoji, botUser, botChat, botChannel, botChatAdminParams, message, contactToken, folderSlug, text, hasUrl, messageId, channelId, threadId, commentId, game, auth, lang, unsupportedUrl, code, loginToken, wallPaper, inputInvoiceSlug, uniqueGiftSlug, theme, voicechat, videochat, livestream, 1, videoTimestamp, setAsAttachBot, attachMenuBotToOpen, attachMenuBotChoose, botAppMaybe, botAppStartParam, progress, forceNotInternalForApps, storyId, liveStory, storyAlbumId, giftCollectionId, auctionSlug, stargiftPreviewSlug, isBoost, chatLinkSlug, botCompact, botFullscreen, openedTelegram, openProfile, forceRequest, referrer, taskId, openDirect, pollOptionId);
             progress.init();

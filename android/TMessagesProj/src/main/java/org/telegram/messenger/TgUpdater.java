@@ -127,6 +127,50 @@ public class TgUpdater {
         });
     }
 
+    /** The button of the settings: asks for the latest release at once, whatever the timer; then the usual offer,
+     *  download and install. Says it when there is nothing newer or the check failed. */
+    public static void checkNow(Activity activity) {
+        if (activity == null) return;
+        if (downloading) {
+            toast(activity, TgLang.tr("Обновление уже загружается"));
+            return;
+        }
+        if (checking) return;
+        checking = true;
+        prefs().edit().putLong("checkedAt", System.currentTimeMillis()).apply();
+        toast(activity, TgLang.tr("Проверяю обновление…"));
+        Utilities.globalQueue.postRunnable(() -> {
+            Release release = null;
+            boolean failed = false;
+            try {
+                release = latest();
+            } catch (Throwable e) {
+                FileLog.e(e);
+                failed = true;
+            }
+            final Release found = release;
+            final boolean error = failed;
+            AndroidUtilities.runOnUIThread(() -> {
+                checking = false;
+                if (error) {
+                    toast(activity, TgLang.tr("Не удалось проверить обновление"));
+                } else if (found == null || found.apkUrl == null || compare(found.tag, currentVersion()) <= 0) {
+                    toast(activity, TgLang.tr("Установлена последняя версия") + " " + currentVersion());
+                } else {
+                    prefs().edit().putString("askedTag", found.tag).putLong("askedAt", System.currentTimeMillis()).apply();
+                    offer(activity, found);
+                }
+            });
+        });
+    }
+
+    private static void toast(Activity activity, String text) {
+        try {
+            android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Exception ignore) {
+        }
+    }
+
     private static class Release {
         String tag, notes, apkUrl, shaUrl;
         long size;

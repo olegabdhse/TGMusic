@@ -481,8 +481,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 // TG Check: the payment in the bot
                 org.telegram.messenger.TgVpnAccess.showPayDialog(getParentActivity());
             } else if (position == builtInBotRow) {
-                // TG Check: the bot of the access itself
-                org.telegram.messenger.TgVpnAccess.openBot(getParentActivity());
+                // TG Check: the bot of the access itself; v3: and the invite of another device
+                org.telegram.messenger.TgVpnAccess.showAccessMenu(getParentActivity());
             } else if (position == builtInVpnRow) {
                 if (BuiltInTunnelVpn.isOn()) {
                     BuiltInTunnelVpn.stop(context);

@@ -481,6 +481,9 @@ void PaintDeviceIcon(QPainter &p, QRectF rect, bool phone, QColor color) {
 
 class Manager;
 
+// v3: the place in the relay of this device, the same for all accounts.
+qint64 RelayAfter = -1;
+
 // The devices that answered "here": the rows of the sheet.
 class DevicesList final : public Ui::RpWidget {
 public:
@@ -556,6 +559,7 @@ public:
 		qint64 atMs = 0; // v1.2: when the state was made, precisely.
 		qint64 receivedMs = 0;
 		bool liked = false;
+		double volume = -1.; // v2.1: the host's volume of the songs.
 		// v1.5: the song shown ("now" of the state), the key of the queue
 		// held here, the order of the states.
 		QJsonObject now;
@@ -599,6 +603,8 @@ public:
 	void castTo(const QString &id);
 	void command(const QString &c, double value = 0.);
 	void like(bool liked);
+	void volume(double value);
+	void sendVolume();
 	void load(QJsonArray queue, int index);
 	[[nodiscard]] not_null<Main::Session*> session() const {
 		return _session;
@@ -651,8 +657,14 @@ private:
 		qint64 sequence,
 		Fn<void(bool, int)> done);
 	void relayPoll();
+	// v3.1: the WebSocket of the cast (the poll only while it cannot open).
+	void socketStart();
+	void socketMessage(const QJsonObject &o);
+	std::unique_ptr<CastSocket> _socket;
+	crl::time _socketRetryAt = 0;
+	int _socketKey = 0;
+	base::flat_map<int, Fn<void(bool, int)>> _socketAcks;
 	[[nodiscard]] bool relayUsable() const;
-	qint64 _relayAfter = -1;
 	crl::time _relayOkAt = 0;
 	crl::time _relayBackoff = 2000;
 	bool _relayBound = true;
@@ -770,6 +782,12 @@ private:
 	};
 	void showChosen(int index);
 	qint64 _likeSeq = 0;
+	// v2.1: the volume line of the remote: one "vol" in 200 ms while it
+	// moves, the last value always.
+	qint64 _volumeSeq = 0;
+	double _volumePending = -1.;
+	base::Timer _volumeTimer;
+	bool _applyingVolume = false;
 	qint64 _repeatSeq = 0;
 	bool _applyingRepeat = false;
 	// v2.0: what the host showed before the choice, and its last state
@@ -954,6 +972,19 @@ Manager::Manager(not_null<Main::Session*> session)
 			});
 		}
 	}, _lifetime);
+	// v2.1: the volume of the songs is the host's: its changes go to the
+	// remote in "vol".
+	Core::App().settings().songVolumeChanges() | rpl::on_next([=] {
+		if (_mode == Mode::Host && !_applyingVolume) {
+			scheduleState();
+		}
+	}, _lifetime);
+	_volumeTimer.setCallback([=] {
+		if (_volumePending >= 0.) {
+			sendVolume();
+			_volumeTimer.callOnce(200);
+		}
+	});
 	// A heart changed (here, by the remote, on another app): the remote's
 	// heart follows.
 	_session->data().savedMusic().changed() | rpl::on_next([=] {
@@ -1055,15 +1086,17 @@ std::pair<QJsonArray, int> Manager::send(
 			|| (type == u"accept"_q)
 			|| (type == u"decline"_q)
 			|| (type == u"bye"_q);
-		if (relayUsable()) {
-			const auto json = text.mid(Prefix().size());
-			const auto to = command.value(u"to"_q).toString();
-			if (rare) {
-				relaySend(json, what, sequence, nullptr);
-			} else if (!to.isEmpty() && _relayOnline.contains(to)) {
-				relaySend(json, what, sequence, std::move(done));
-				return { queue, index };
-			}
+		// v3: the cast is of the devices (of one subscription), not of an
+		// account: only our server, nothing is sent from the account (a sent
+		// message shows the account online in Telegram).
+		(void)rare;
+		if (CastRelayAvailable()) {
+			relaySend(
+				text.mid(Prefix().size()),
+				what,
+				sequence,
+				std::move(done));
+			return { queue, index };
 		}
 	}
 	sendViaTelegram(text, what, sequence, std::move(done));
@@ -1150,6 +1183,28 @@ void Manager::relaySend(
 		QString what,
 		qint64 sequence,
 		Fn<void(bool, int)> done) {
+	if (_socket && _socket->isOpen()) {
+		const auto key = ++_socketKey;
+		if (done) {
+			_socketAcks.emplace(key, done);
+			// no answer in 10 s: failed (the caller sends it again)
+			base::call_delayed(crl::time(10000), this, [=] {
+				const auto i = _socketAcks.find(key);
+				if (i != end(_socketAcks)) {
+					const auto callback = i->second;
+					_socketAcks.erase(i);
+					callback(false, 0);
+				}
+			});
+		}
+		_socket->send(QJsonObject{
+			{ u"op"_q, u"send"_q },
+			{ u"k"_q, key },
+			{ u"msg"_q, json },
+		});
+		CastLog(u"relay socket sent %1 s=%2"_q.arg(what).arg(sequence));
+		return;
+	}
 	const auto weak = base::make_weak(this);
 	CastRelayPost(
 		u"/v1/cast/send"_q,
@@ -1165,27 +1220,135 @@ void Manager::relaySend(
 				}
 				return;
 			}
-			CastLog(u"relay failed %1 s=%2 (%3): through Telegram"_q
+			CastLog(u"relay failed %1 s=%2 (%3)"_q
 				.arg(what)
 				.arg(sequence)
 				.arg(status));
 			_relayOkAt = 0;
 			if (done) {
-				sendViaTelegram(Prefix() + json, what, sequence, done);
+				done(false, 0);
 			}
 		});
 }
 
-void Manager::relayPoll() {
+void Manager::socketStart() {
 	const auto weak = base::make_weak(this);
+	CastLog(u"relay socket opening"_q);
+	_socket = std::make_unique<CastSocket>(QJsonObject{
+		{ u"op"_q, u"hello"_q },
+		{ u"code"_q, VpnDeviceCode() },
+		{ u"id"_q, Self().id },
+		{ u"after"_q, double(RelayAfter) },
+	}, CastSocket::Callbacks{
+		.opened = [=] {
+			if (weak) {
+				CastLog(u"relay socket on"_q);
+			}
+		},
+		.message = [=](QJsonObject o) {
+			if (weak) {
+				socketMessage(o);
+			}
+		},
+		.closed = [=](bool wasOpen) {
+			if (!weak) {
+				return;
+			}
+			CastLog(wasOpen
+				? u"relay socket lost"_q
+				: u"relay socket failed: the poll"_q);
+			_socket = nullptr;
+			_relayOkAt = 0;
+			_socketRetryAt = std::max(_socketRetryAt, wasOpen
+				? crl::now() + crl::time(1000)
+				: crl::now() + crl::time(60000));
+			for (const auto &[key, callback] : base::take(_socketAcks)) {
+				callback(false, 0);
+			}
+			_relayTimer.callOnce(crl::time(50));
+		},
+	});
+}
+
+void Manager::socketMessage(const QJsonObject &o) {
+	const auto op = o.value(u"op"_q).toString();
+	if (op == u"error"_q) {
+		// the server closes it next (never destroyed inside its own read)
+		_relayBound = false;
+		_socketRetryAt = crl::now() + crl::time(60000);
+		return;
+	}
+	_relayBound = true;
+	_relayOkAt = crl::now();
+	if (o.contains(u"online"_q)) {
+		_relayOnline.clear();
+		for (const auto &id : o.value(u"online"_q).toArray()) {
+			_relayOnline.emplace(id.toString());
+		}
+	}
+	if (op == u"hello"_q) {
+		const auto seq = qint64(o.value(u"seq"_q).toDouble());
+		if (RelayAfter < 0 || RelayAfter > seq) {
+			RelayAfter = seq;
+		}
+	} else if (op == u"msgs"_q) {
+		RelayAfter = qint64(o.value(u"seq"_q).toDouble(double(RelayAfter)));
+		const auto weak = base::make_weak(this);
+		for (const auto &message : o.value(u"msgs"_q).toArray()) {
+			CastLog(u"relay socket got at %1"_q.arg(
+				QTime::currentTime().toString(u"hh:mm:ss.zzz"_q)));
+			received(message.toString());
+			if (!weak) {
+				return;
+			}
+		}
+	} else if (op == u"sent"_q || op == u"fail"_q) {
+		const auto i = _socketAcks.find(o.value(u"k"_q).toInt());
+		if (i != end(_socketAcks)) {
+			const auto callback = i->second;
+			_socketAcks.erase(i);
+			callback(op == u"sent"_q, 0);
+		}
+	}
+}
+
+// v3: one device reads the relay once: the manager with a link, else the
+// one of the account in the window.
+[[nodiscard]] bool IsRelayOwner(not_null<const Manager*> manager);
+
+void Manager::relayPoll() {
+	if (!IsRelayOwner(this)) {
+		_socket = nullptr;
+		_relayTimer.callOnce(crl::time(3000));
+		return;
+	}
+	if (_socket) {
+		// open or opening: it reads by itself; the owner is checked again
+		_relayTimer.callOnce(crl::time(3000));
+		return;
+	} else if (crl::now() >= _socketRetryAt) {
+		socketStart();
+		_relayTimer.callOnce(crl::time(3000));
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	const auto pollStarted = crl::now();
+	CastLog(u"poll out %1 after %2"_q
+		.arg(QTime::currentTime().toString(u"hh:mm:ss.zzz"_q))
+		.arg(RelayAfter));
 	CastRelayPost(
 		u"/v1/cast/poll"_q,
 		QJsonObject{
-			{ u"after"_q, double(_relayAfter) },
+			{ u"after"_q, double(RelayAfter) },
 			{ u"id"_q, Self().id },
 		},
 		crl::time(35000),
 		[=](QJsonObject answer, int status) {
+			CastLog(u"poll back %1 status %2 msgs %3 in %4 ms"_q
+				.arg(QTime::currentTime().toString(u"hh:mm:ss.zzz"_q))
+				.arg(status)
+				.arg(answer.value(u"msgs"_q).toArray().size())
+				.arg(crl::now() - pollStarted));
 			if (!weak) {
 				return;
 			} else if (status != 200) {
@@ -1195,10 +1358,9 @@ void Manager::relayPoll() {
 					CastLog(u"relay lost (%1)"_q.arg(status));
 				}
 				if (status == 403) {
-					// v2.0: not known to the relay: noted for the cast by
-					// the bot (apart from the VPN), asked again soon.
+					// v3: the device is known to the server by its status
+					// request (no start of the bot): asked again soon.
 					_relayBound = false;
-					StartCastLink(_session);
 				}
 				_relayTimer.callOnce(status == 403
 					? crl::time(15000)
@@ -1213,8 +1375,8 @@ void Manager::relayPoll() {
 				_relayWasOk = true;
 				CastLog(u"relay on"_q);
 			}
-			_relayAfter = qint64(answer.value(u"seq"_q).toDouble(
-				double(_relayAfter)));
+			RelayAfter = qint64(answer.value(u"seq"_q).toDouble(
+				double(RelayAfter)));
 			_relayOnline.clear();
 			for (const auto &id : answer.value(u"online"_q).toArray()) {
 				_relayOnline.emplace(id.toString());
@@ -2044,6 +2206,12 @@ void Manager::handleState(const QString &from, const QJsonObject &c) {
 	if (c.contains(u"lk"_q) && !older(_likeSeq)) {
 		_remote.liked = c.value(u"lk"_q).toBool();
 	}
+	if (c.contains(u"vol"_q)
+		&& !older(_volumeSeq)
+		&& _volumePending < 0.
+		&& !_volumeTimer.isActive()) {
+		_remote.volume = std::clamp(c.value(u"vol"_q).toDouble(), 0., 1.);
+	}
 	if (c.contains(u"rp"_q) && !older(_repeatSeq)) {
 		const auto mode = c.value(u"rp"_q).toInt()
 			? Media::RepeatMode::One
@@ -2246,6 +2414,7 @@ RemoteState Manager::remoteState() const {
 	result.position = crl::time(position * 1000);
 	result.playing = _remote.playing;
 	result.liked = _remote.liked;
+	result.volume = _remote.volume;
 	result.locked = false; // v2.0: the controls never wait
 	result.starting = _lock.has_value() && _lock->move;
 	if (result.starting) {
@@ -2280,6 +2449,17 @@ void Manager::handleCommand(const QString &from, const QJsonObject &c) {
 		// v1.5: the remote's queue differs: the whole one again.
 		CastLog(u"sync: the full state"_q);
 		_lastSentQueue = QJsonArray();
+	} else if (what == u"vol"_q) {
+		// v2.1: the volume line of the remote.
+		const auto value = std::clamp(
+			c.value(u"val"_q).toDouble(),
+			0.,
+			1.);
+		_applyingVolume = true;
+		Core::App().settings().setSongVolume(value);
+		Media::Player::mixer()->setSongVolume(value);
+		_applyingVolume = false;
+		Core::App().saveSettingsDelayed();
 	} else if (what == u"repeat"_q) {
 		// v2.0: the repeat button of the remote.
 		const auto mode = CommandValue(c)
@@ -2389,6 +2569,8 @@ void Manager::endLink(const QString &reason) {
 	_linkId = QString();
 	_linkName = QString();
 	_remote = Remote();
+	_volumePending = -1.;
+	_volumeTimer.cancel();
 	_lock = std::nullopt;
 	_lockTimer.cancel();
 	_heartbeat.cancel();
@@ -2534,6 +2716,9 @@ void Manager::sendState() {
 		(Core::App().settings().playerRepeatMode() == Media::RepeatMode::One)
 			? 1
 			: 0);
+	command.insert(
+		u"vol"_q,
+		std::round(Core::App().settings().songVolume() * 100.) / 100.);
 	_stateInFlight = true;
 	_stateDirty = false;
 	_lastStateAt = crl::now();
@@ -2938,6 +3123,33 @@ void Manager::like(bool liked) {
 	});
 	_remote.liked = liked;
 	changed();
+}
+
+void Manager::volume(double value) {
+	if (_mode != Mode::Remote) {
+		return;
+	}
+	_remote.volume = std::clamp(value, 0., 1.);
+	_volumePending = _remote.volume;
+	if (!_volumeTimer.isActive()) {
+		sendVolume();
+		_volumeTimer.callOnce(200);
+	}
+	changed();
+}
+
+void Manager::sendVolume() {
+	if (_mode != Mode::Remote || _volumePending < 0.) {
+		_volumePending = -1.;
+		return;
+	}
+	_volumeSeq = sendAcked(QJsonObject{
+		{ u"t"_q, u"cmd"_q },
+		{ u"to"_q, _linkId },
+		{ u"c"_q, u"vol"_q },
+		{ u"val"_q, std::round(_volumePending * 100.) / 100. },
+	});
+	_volumePending = -1.;
 }
 
 void Manager::take() {
@@ -3391,6 +3603,28 @@ void RemotePanel::leaveEventHook(QEvent *e) {
 	return result;
 }
 
+bool IsRelayOwner(not_null<const Manager*> manager) {
+	auto linked = (const Manager*)nullptr;
+	auto active = (const Manager*)nullptr;
+	const auto session = Core::App().activeAccount().maybeSession();
+	for (const auto &[key, value] : Managers()) {
+		if (!linked && value->mode() != Mode::None) {
+			linked = value.get();
+		}
+		if (key == session) {
+			active = value.get();
+		}
+	}
+	const auto owner = linked
+		? linked
+		: active
+		? active
+		: Managers().empty()
+		? nullptr
+		: Managers().front().second.get();
+	return (owner == manager.get());
+}
+
 [[nodiscard]] Manager *Find(not_null<Main::Session*> session) {
 	const auto i = Managers().find(session);
 	return (i != end(Managers())) ? i->second.get() : nullptr;
@@ -3434,6 +3668,12 @@ bool IsCommand(
 
 void DeleteLeftover(not_null<Main::Session*> session, MsgId id) {
 	Get(session)->dropLeftover(id);
+}
+
+void Start(not_null<Main::Session*> session) {
+	if (CastRelayAvailable()) {
+		Get(session);
+	}
 }
 
 Mode CurrentMode(not_null<Main::Session*> session) {
@@ -3498,6 +3738,12 @@ QImage RemoteCover(not_null<Main::Session*> session) {
 void RemoteLike(not_null<Main::Session*> session, bool liked) {
 	if (const auto manager = Find(session)) {
 		manager->like(liked);
+	}
+}
+
+void RemoteVolume(not_null<Main::Session*> session, double value) {
+	if (const auto manager = Find(session)) {
+		manager->volume(value);
 	}
 }
 

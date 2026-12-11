@@ -756,6 +756,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     // tell it): a change of the waiting is told to it as a change of the play state.
     private boolean waitingData;
     private long waitingSince, lastJournal;
+    private String waitingFile;
     private final Runnable bufferCheck = this::checkBuffering;
 
     private void checkBuffering() {
@@ -777,6 +778,12 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                     + (sizes != null ? sizes[0] / 1024 + "/" + sizes[1] / 1024 + "K" : "?") + " net=" + ConnectionsManager.getInstance(account).getConnectionState()
                     + (d != null ? " | dc" + d.dc_id + " " + FileLoader.getInstance(account).queueSnapshot(d.dc_id) : ""));
         }
+        // The wait is counted for each song: a song that comes while the one before waited starts its own count
+        // (else a long wait skipped one ready song after another, the whole queue in a second).
+        final String file = playing.getFileName();
+        if (waiting && waitingData && !TextUtils.equals(file, waitingFile)) waitingSince = now;
+        waitingFile = file;
+        if (waiting) stopStrayLoads(playing);
         checkStall(controller, playing, waiting, now);
         if (waiting && waitingData && skipSlowStart(controller, playing, now)) return;
         if (waiting == waitingData) return;
@@ -841,7 +848,10 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     private boolean skipSlowStart(MediaController controller, MessageObject playing, long now) {
         final String file = playing.getFileName();
-        if (now - waitingSince < SKIP_SLOW_MS || playing.audioPositionMs > 1500 || TextUtils.isEmpty(file) || file.equals(skippedSlow)) return false;
+        if (now - waitingSince < SKIP_SLOW_MS || now - songStartedAt < SKIP_SLOW_MS || playing.audioPositionMs > 1500
+                || TextUtils.isEmpty(file) || file.equals(skippedSlow)) return false;
+        if (!TextUtils.isEmpty(playing.messageOwner.attachPath) && new File(playing.messageOwner.attachPath).exists()
+                || FileLoader.getInstance(account).getPathToMessage(playing.messageOwner).exists()) return false; // on the disk: no network to wait for
         final long[] sizes = ImageLoader.getInstance().getFileProgressSizes(file);
         if (sizes != null && sizes[1] > 0 && sizes[0] * 2 >= sizes[1]) return false; // more than half came: it starts soon
         final ArrayList<MessageObject> queue = controller.getPlaylist();
@@ -861,7 +871,28 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     // The old song's player is released a moment after the new one starts, and while it lives its stream asks Telegram for
     // the file again, which loads it anew at the priority of the playing song: the stop is repeated when it is gone.
+    // A song that was stopped can be asked for again later by a player that is not released yet: while the playing song
+    // waits, such a load is stopped again, so it never shares the connection with it.
+    private final ArrayList<MessageObject> stoppedSongs = new ArrayList<>();
+
+    private void stopStrayLoads(MessageObject playing) {
+        final long playingFile = playing.getDocument() != null ? playing.getDocument().id : 0;
+        for (int i = stoppedSongs.size() - 1; i >= 0; i--) {
+            final MessageObject m = stoppedSongs.get(i);
+            if (m.getDocument() == null || m.getDocument().id == playingFile) {
+                stoppedSongs.remove(i);
+                continue;
+            }
+            if (isPreloaded(m) || !FileLoader.getInstance(account).isLoadingFile(m.getFileName())) continue;
+            MusicJournal.add("stop stray load " + m.getFileName() + " (" + m.getMusicTitle() + ")");
+            FileLoader.getInstance(account).cancelLoadFile(m.getDocument());
+        }
+    }
+
     private void stopLoad(MessageObject message) {
+        stoppedSongs.remove(message);
+        stoppedSongs.add(message);
+        while (stoppedSongs.size() > 8) stoppedSongs.remove(0);
         stopLoadNow(message, true);
         AndroidUtilities.runOnUIThread(() -> stopLoadNow(message, false), 1500);
         AndroidUtilities.runOnUIThread(() -> stopLoadNow(message, false), 4000);

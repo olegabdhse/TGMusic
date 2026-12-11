@@ -36,6 +36,9 @@ bool HandleScheduled(
 void DeleteLeftover(not_null<Main::Session*> session, MsgId id);
 
 [[nodiscard]] Mode CurrentMode(not_null<Main::Session*> session);
+// v3.1: the cast of the account in the window listens to our server from
+// the start (no message in Telegram wakes it any more).
+void Start(not_null<Main::Session*> session);
 // The name of the linked device ("ПК · HOME", "Samsung SM-S918B").
 [[nodiscard]] QString LinkedName(not_null<Main::Session*> session);
 // The link or the state of the remote changed: the players repaint.
@@ -67,6 +70,8 @@ struct RemoteState {
 	// v2.0: the chosen song is shown at once and starts there: the players
 	// show their loading mark until it really plays on the host.
 	bool starting = false;
+	// v2.1: the volume of the songs on the host (0..1), -1 while unknown.
+	double volume = -1.;
 
 	[[nodiscard]] bool valid() const {
 		return (index >= 0) && (index < int(queue.size()));
@@ -91,6 +96,8 @@ void RemoteSeek(not_null<Main::Session*> session, double progress);
 void RemoteJump(not_null<Main::Session*> session, int index);
 // The heart of the host's song ("cmd like").
 void RemoteLike(not_null<Main::Session*> session, bool liked);
+// v2.1: the volume of the host ("cmd vol"), shown here at once.
+void RemoteVolume(not_null<Main::Session*> session, double value);
 // A list chosen on this device while it is a remote: it plays on the host
 // ("cmd load"), never here.
 void RemoteLoad(

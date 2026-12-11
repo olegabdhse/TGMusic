@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_panel.h"
 #include "wallet/wallet_ton_connect_link.h"
 #include "apiwrap.h"
+#include "window/window_connection.h"
 
 #include "styles/style_chat_helpers.h"
 
@@ -744,6 +745,11 @@ bool ResolveUsernameOrPhone(
 		? ResolveType::Profile
 		: ResolveType::Default;
 	auto startToken = params.value(u"start"_q);
+	// TGMusic: an invite to the VPN subscription is for this device.
+	if (startToken.startsWith(u"i_"_q) && Window::VpnIsAccessBot(domain)) {
+		Window::VpnJoinInvite(controller->uiShow(), startToken.mid(2));
+		return true;
+	}
 	auto referral = params.value(u"ref"_q);
 	if (!startToken.isEmpty()) {
 		resolveType = ResolveType::BotStart;

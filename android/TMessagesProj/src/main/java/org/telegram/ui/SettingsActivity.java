@@ -859,6 +859,13 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             items.add(SettingCell.Factory.of(22, 0xFFF45255, 0xFFDF3955, 0, getString(R.string.DebugClearLogs)));
         }
 
+        // TGMusic: the version of the app, and its update checked at once (not waiting for the 6 h of the timer)
+        items.add(UItem.asShadow(null));
+        items.add(SettingCell.Factory.of(129, 0xFF262A3A, 0xFF07080E, R.drawable.tgmusic_notification,
+                org.telegram.messenger.TgLang.tr("Версия приложения"), null, org.telegram.messenger.TgUpdater.currentVersion()));
+        items.add(SettingCell.Factory.of(130, IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom, R.drawable.msg_retry,
+                org.telegram.messenger.TgLang.tr("Проверить обновление")));
+
         items.add(UItem.asCustomShadow(versionView));
     }
 
@@ -923,6 +930,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             case 128:
                 TgCheckSheet.show(this);
+                break;
+            case 129:
+                break;
+            case 130:
+                org.telegram.messenger.TgUpdater.checkNow(getParentActivity());
                 break;
             case 127: {
                 final Bundle contactsArgs = new Bundle();
@@ -1067,7 +1079,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                     }
                     break;
             }
-            return formatString(R.string.TelegramVersion, String.format(Locale.US, "v%s (%d)\n%s", pInfo.versionName, code, abi));
+            return String.format(Locale.US, "TGMusic v%s (%d)\n%s", pInfo.versionName, code, abi);
         } catch (Exception e) {
             FileLog.e(e);
         }

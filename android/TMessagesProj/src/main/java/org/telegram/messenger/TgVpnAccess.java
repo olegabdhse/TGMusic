@@ -89,6 +89,23 @@ public class TgVpnAccess {
 
     // ---- what is known about the device ----
 
+    /** The phone (ANDROID_ID), only as a hash: a reinstall replaces its old place in the limit of the devices,
+     *  two phones of the same model never do. Empty when the system gives none. */
+    private static String machineId() {
+        try {
+            final String id = android.provider.Settings.Secure.getString(
+                ApplicationLoader.applicationContext.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+            if (id == null || id.isEmpty()) return "";
+            final byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(("tgmusic-machine:" + id).getBytes("UTF-8"));
+            final StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < 16; i++) hex.append(String.format(java.util.Locale.US, "%02x", hash[i]));
+            return hex.toString();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     public static synchronized String deviceCode() {
         final SharedPreferences preferences = prefs();
         String code = preferences.getString("code", null);
@@ -164,10 +181,19 @@ public class TgVpnAccess {
         return false;
     }
 
+    /** v3: the state of the subscription of the device: its own state, or, while it reaches Telegram with a login key
+     *  (no access), the state of its profile ("expired"). */
+    public static String accessState() {
+        final String state = state();
+        final String access = prefs().getString("access", "");
+        if (!isActive(state) && !TextUtils.isEmpty(access)) return access;
+        return state;
+    }
+
     /** The server said there is no access: it has ended, or the device could not get a login key today. */
     public static boolean needsPayment() {
         if (!enabled()) return false;
-        final String state = state();
+        final String state = accessState();
         return "expired".equals(state) || "limit".equals(state);
     }
 
@@ -255,6 +281,8 @@ public class TgVpnAccess {
         final SharedPreferences.Editor editor = preferences.edit();
         editor.putString("state", state).putLong("until", until).putString("uuid", uuid).putString("links", links);
         editor.putBoolean("unbound", answer.optBoolean("unbound", false)); // unbound by its owner in the bot
+        editor.putString("access", isActive(state) ? "" : answer.optString("access", "")); // v3, see accessState()
+        editor.putLong("access_until", answer.optLong("access_until", 0));
         if (answer.has("port")) editor.putInt("port", answer.optInt("port"));
         editor.commit();
         saveInfo(answer);
@@ -264,14 +292,21 @@ public class TgVpnAccess {
             version++;
             BuiltInTunnel.onKeyChanged();
         }
-        if (keyChanged || !state.equals(oldState) || until != oldUntil) {
+        if (keyChanged || !state.equals(oldState) || until != oldUntil || answer.has("access")) {
             notifyChanged();
         }
     }
 
     // Our server only: its certificate is self-signed, so the one and only certificate trusted is the one with the pin.
     private static JSONObject request(String path) {
+        return request(path, null);
+    }
+
+    private static volatile int lastStatus;
+
+    private static JSONObject request(String path, JSONObject extra) {
         HttpsURLConnection connection = null;
+        lastStatus = 0;
         try {
             connection = (HttpsURLConnection) new URL("https://" + BuildConfig.TG_VPN_API.trim() + path).openConnection(Proxy.NO_PROXY);
             connection.setSSLSocketFactory(pinnedFactory());
@@ -291,13 +326,37 @@ public class TgVpnAccess {
                 .put("platform", "Android " + android.os.Build.VERSION.RELEASE)
                 .put("name", model != null ? model : "")
                 .put("app", "TGMusic Android " + BuildConfig.BUILD_VERSION_STRING)
+                .put("machine", machineId())
+                .put("v", 2) // v3: the subscription on the devices, see the server
                 .toString().getBytes("UTF-8");
+            byte[] sent = body;
+            if (extra != null) {
+                final JSONObject merged = new JSONObject(new String(body, "UTF-8"));
+                for (java.util.Iterator<String> keys = extra.keys(); keys.hasNext(); ) {
+                    final String key = keys.next();
+                    merged.put(key, extra.get(key));
+                }
+                sent = merged.toString().getBytes("UTF-8");
+            }
             try (OutputStream out = connection.getOutputStream()) {
-                out.write(body);
+                out.write(sent);
             }
             final int code = connection.getResponseCode();
-            if (code == 429) {
+            lastStatus = code;
+            if (code == 429 && extra == null) {
                 return new JSONObject().put("state", "limit");
+            }
+            if (extra != null && code != HttpURLConnection.HTTP_OK) {
+                // the invite and the join tell why in the body
+                try (InputStream in = connection.getErrorStream()) {
+                    final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    final byte[] buffer = new byte[4096];
+                    int read;
+                    while (in != null && (read = in.read(buffer)) > 0) bytes.write(buffer, 0, read);
+                    return bytes.size() > 0 ? new JSONObject(bytes.toString("UTF-8")) : new JSONObject().put("error", "http" + code);
+                } catch (Exception e) {
+                    return new JSONObject().put("error", "http" + code);
+                }
             }
             if (code != HttpURLConnection.HTTP_OK) {
                 FileLog.d("vpn access: " + path + " answered " + code);
@@ -341,6 +400,65 @@ public class TgVpnAccess {
             }
         }
         return answer;
+    }
+
+    /** v3.1: a TLS socket to our server for the WebSocket of the cast: the way that worked last goes first (directly
+     *  or through the tunnel of the app); the certificate is checked against the pin. Null when neither way works. */
+    public static javax.net.ssl.SSLSocket castSocket() {
+        if (!enabled()) return null;
+        final Proxy socks = BuiltInTunnel.socksIfListening();
+        final boolean tunnelFirst = castViaTunnel && socks != null;
+        javax.net.ssl.SSLSocket socket = castSocketVia(tunnelFirst ? socks : Proxy.NO_PROXY, !tunnelFirst ? 8000 : 6000);
+        if (socket == null && socks != null) {
+            socket = castSocketVia(tunnelFirst ? Proxy.NO_PROXY : socks, 6000);
+            if (socket != null) castViaTunnel = !tunnelFirst;
+        }
+        return socket;
+    }
+
+    /** v3.1: "host:port" of the server of the API. */
+    public static String castHost() {
+        final String api = BuildConfig.TG_VPN_API.trim();
+        final int colon = api.lastIndexOf(':');
+        return colon > 0 ? api.substring(0, colon) : api;
+    }
+
+    private static int castPort() {
+        final String api = BuildConfig.TG_VPN_API.trim();
+        final int colon = api.lastIndexOf(':');
+        try {
+            return colon > 0 ? Integer.parseInt(api.substring(colon + 1)) : 443;
+        } catch (Exception e) {
+            return 443;
+        }
+    }
+
+    private static javax.net.ssl.SSLSocket castSocketVia(Proxy proxy, int connectTimeoutMs) {
+        java.net.Socket raw = null;
+        try {
+            raw = new java.net.Socket(proxy);
+            raw.connect(proxy == Proxy.NO_PROXY
+                    ? new java.net.InetSocketAddress(castHost(), castPort())
+                    : java.net.InetSocketAddress.createUnresolved(castHost(), castPort()), connectTimeoutMs);
+            raw.setTcpNoDelay(true);
+            raw.setKeepAlive(true);
+            final javax.net.ssl.SSLSocket socket = (javax.net.ssl.SSLSocket) pinnedFactory().createSocket(raw, castHost(), castPort(), true);
+            socket.setSoTimeout(connectTimeoutMs);
+            socket.startHandshake();
+            if (!PINNED_HOST.verify(castHost(), socket.getSession())) {
+                socket.close();
+                castError = "pin";
+                return null;
+            }
+            return socket;
+        } catch (Exception e) {
+            castError = e.getClass().getSimpleName() + ": " + e.getMessage();
+            try {
+                if (raw != null) raw.close();
+            } catch (Exception ignore) {
+            }
+            return null;
+        }
     }
 
     private static JSONObject castPostVia(Proxy proxy, String path, JSONObject body, int readTimeoutMs, int connectTimeoutMs) {
@@ -451,7 +569,7 @@ public class TgVpnAccess {
                 if (first) {
                     first = false;
                     AndroidUtilities.runOnUIThread(() -> {
-                        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) startBotBinding(a);
+                        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) archiveBot(a);
                     });
                 }
                 final long now = System.currentTimeMillis();
@@ -517,8 +635,46 @@ public class TgVpnAccess {
 
     // ---- binding the device to the profile ----
 
-    /** Signed in and the device has no key of its own: starts the bot with the code of the device, once per run and account. */
+    /** v3: the device is known to the server by itself (no start of the bot): a sign-in only puts the bot away. */
     public static void startBotBinding(int account) {
+        archiveBot(account);
+    }
+
+    /** The bot of the access is not a chat to look at: its chat goes to the archive, once per run and account. */
+    public static void archiveBot(int account) {
+        if (!enabled() || account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return;
+        if (!UserConfig.getInstance(account).isClientActivated()) return;
+        synchronized (boundThisRun) {
+            if (!boundThisRun.add(account)) return;
+        }
+        final TLRPC.TL_contacts_resolveUsername resolve = new TLRPC.TL_contacts_resolveUsername();
+        resolve.username = bot();
+        ConnectionsManager.getInstance(account).sendRequest(resolve, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.TL_contacts_resolvedPeer)) {
+                forget(account);
+                return;
+            }
+            final TLRPC.TL_contacts_resolvedPeer resolved = (TLRPC.TL_contacts_resolvedPeer) response;
+            final MessagesController messages = MessagesController.getInstance(account);
+            messages.putUsers(resolved.users, false);
+            if (resolved.peer == null || resolved.peer.user_id == 0) return;
+            archiveBotDialog(account, resolved.peer.user_id, 0);
+        }));
+    }
+
+    // The dialogs come a moment after the start: the chat of the bot is looked for a few times.
+    private static void archiveBotDialog(int account, long botId, int attempt) {
+        final MessagesController messages = MessagesController.getInstance(account);
+        final TLRPC.Dialog dialog = messages.dialogs_dict.get(botId);
+        if (dialog != null) {
+            if (dialog.folder_id != 1) messages.addDialogToFolder(botId, 1, -1, 0);
+            return;
+        }
+        if (attempt < 6) AndroidUtilities.runOnUIThread(() -> archiveBotDialog(account, botId, attempt + 1), 5000);
+    }
+
+    /** The old binding by a start of the bot (the server before v3). Not used. */
+    private static void startBotBindingOld(int account) {
         if (!enabled() || account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return;
         if (!UserConfig.getInstance(account).isClientActivated()) return;
         // a key of its own, or bound and only not paid
@@ -638,7 +794,7 @@ public class TgVpnAccess {
     /** One line about the access, for the screens that show the connection. Null when there is nothing to say. */
     public static String statusText() {
         if (!enabled()) return null;
-        final String state = state();
+        final String state = accessState();
         final long left = until() * 1000L - System.currentTimeMillis();
         switch (state) {
             case "trial": {
@@ -659,7 +815,7 @@ public class TgVpnAccess {
                 return t("VPN и прокси не оплачены");
             case "login":
             case "none":
-                return t("VPN и прокси: пробный период начнётся после входа");
+                return t("VPN и прокси: подключение…");
             default:
                 return null;
         }
@@ -674,7 +830,7 @@ public class TgVpnAccess {
     public static String statusShort() {
         if (!enabled()) return null;
         final long left = until() * 1000L - System.currentTimeMillis();
-        switch (state()) {
+        switch (accessState()) {
             case "trial": {
                 final long hours = Math.max(0, (left + 3_599_999L) / 3_600_000L);
                 if (hours < 1) return t("пробный, < 1 ч");
@@ -689,14 +845,152 @@ public class TgVpnAccess {
                 return t("не оплачены");
             case "login":
             case "none":
-                return t("после входа");
+                return t("подключение…");
             default:
                 return null;
         }
     }
 
+    /** v3: the payment is for this device, whoever pays (its code goes with it). */
     private static String payUrl() {
-        return "https://t.me/" + bot() + "?start=pay";
+        return "https://t.me/" + bot() + "?start=p_" + deviceCode();
+    }
+
+    public static boolean isAccessBot(String username) {
+        return enabled() && username != null && username.equalsIgnoreCase(bot());
+    }
+
+    private static boolean paidAccess() {
+        final String state = accessState();
+        return "paid".equals(state) || "exempt".equals(state);
+    }
+
+    /** v3: the menu of the row of the access: pay, invite another device, the bot. */
+    public static void showAccessMenu(Activity activity) {
+        if (!enabled() || activity == null || activity.isFinishing()) return;
+        final ArrayList<CharSequence> items = new ArrayList<>();
+        final ArrayList<Runnable> actions = new ArrayList<>();
+        if (!paidAccess()) {
+            items.add(t("Оплатить VPN"));
+            actions.add(() -> {
+                pollFor(10 * 60_000L);
+                if (UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) openPayInApp(activity);
+                else openPayOutside(activity);
+            });
+        } else {
+            items.add(t("Пригласить устройство"));
+            actions.add(() -> createInvite(activity));
+        }
+        items.add(t("Открыть бота"));
+        actions.add(() -> openBot(activity));
+        try {
+            new AlertDialog.Builder(activity)
+                .setTitle(t("VPN и прокси"))
+                .setItems(items.toArray(new CharSequence[0]), (dialog, which) -> actions.get(which).run())
+                .show();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    /** v3: a link for another device to join the subscription of this one (a day, once). */
+    public static void createInvite(Activity activity) {
+        if (!enabled() || activity == null) return;
+        Utilities.globalQueue.postRunnable(() -> {
+            JSONObject answer;
+            synchronized (NET) {
+                answer = request("/v1/invite", new JSONObject());
+            }
+            final JSONObject result = answer;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (activity.isFinishing()) return;
+                final String link = result != null ? result.optString("link", "") : "";
+                if (TextUtils.isEmpty(link)) {
+                    final String error = result != null ? result.optString("error", "") : "";
+                    final String text = "unpaid".equals(error) ? t("Пригласить устройство можно только из оплаченной подписки.")
+                        : "limit".equals(error) ? t("В подписке уже %1 устройства. Отвяжите одно в боте, чтобы добавить новое.", 3)
+                        : t("Не удалось связаться с сервером, попробуйте позже.");
+                    showMessage(activity, text);
+                    return;
+                }
+                try {
+                    new AlertDialog.Builder(activity)
+                        .setTitle(t("Пригласить устройство"))
+                        .setMessage(t("Откройте эту ссылку в TGMusic на устройстве, которое нужно подключить. Ссылка работает сутки и один раз.") + "\n\n" + link)
+                        .setPositiveButton(t("Поделиться"), (dialog, which) -> {
+                            try {
+                                final Intent share = new Intent(Intent.ACTION_SEND);
+                                share.setType("text/plain");
+                                share.putExtra(Intent.EXTRA_TEXT, link);
+                                activity.startActivity(Intent.createChooser(share, t("Пригласить устройство")));
+                            } catch (Exception e) {
+                                FileLog.e(e);
+                            }
+                        })
+                        .setNeutralButton(t("Копировать"), (dialog, which) -> AndroidUtilities.addToClipboard(link))
+                        .setNegativeButton(t("Закрыть"), null)
+                        .show();
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            });
+        });
+    }
+
+    /** v3: an invite opened in this app: this device joins that subscription (asked first). */
+    public static void joinInvite(Activity activity, String token) {
+        if (!enabled() || activity == null || activity.isFinishing() || TextUtils.isEmpty(token)) return;
+        try {
+            new AlertDialog.Builder(activity)
+                .setTitle(t("VPN и прокси"))
+                .setMessage(t("Подключить это устройство к подписке по приглашению?"))
+                .setPositiveButton(t("Подключить"), (dialog, which) -> Utilities.globalQueue.postRunnable(() -> {
+                    JSONObject answer;
+                    synchronized (NET) {
+                        answer = request("/v1/join", new JSONObjectOf("token", token).get());
+                        if (answer != null && lastStatus == HttpURLConnection.HTTP_OK) apply(answer);
+                    }
+                    final JSONObject result = answer;
+                    final int status = lastStatus;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        final String error = result != null ? result.optString("error", "") : "";
+                        final String text = status == HttpURLConnection.HTTP_OK ? t("Устройство подключено к подписке.")
+                            : "invite".equals(error) ? t("Приглашение недействительно: оно уже использовано или прошли сутки.")
+                            : "limit".equals(error) ? t("В подписке уже %1 устройства. Пусть владелец отвяжет одно в боте.", 3)
+                            : "last".equals(error) ? t("Это устройство — последнее в своей оплаченной подписке, перенести его нельзя.")
+                            : t("Не удалось связаться с сервером, попробуйте позже.");
+                        showMessage(activity, text);
+                    });
+                }))
+                .setNegativeButton(t("Отмена"), null)
+                .show();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static final class JSONObjectOf {
+        private final JSONObject object = new JSONObject();
+
+        JSONObjectOf(String key, String value) {
+            try {
+                object.put(key, value);
+            } catch (Exception ignore) {
+            }
+        }
+
+        JSONObject get() {
+            return object;
+        }
+    }
+
+    private static void showMessage(Activity activity, String text) {
+        if (activity == null || activity.isFinishing()) return;
+        try {
+            new AlertDialog.Builder(activity).setTitle(t("VPN и прокси")).setMessage(text).setPositiveButton(t("Закрыть"), null).show();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
     }
 
     /** Opens the payment in the bot inside the app: Telegram handles its own links. */
@@ -718,6 +1012,7 @@ public class TgVpnAccess {
 
     public static void openPayInApp(Context context) {
         if (context == null) return;
+        pollFor(10 * 60_000L);
         Browser.openUrl(context, payUrl());
     }
 
@@ -759,7 +1054,7 @@ public class TgVpnAccess {
     /** The dialog with the payment, signed in. */
     public static void showPayDialog(Activity activity) {
         if (!enabled() || activity == null || activity.isFinishing()) return;
-        final String state = state();
+        final String state = accessState();
         final String text;
         if ("trial".equals(state)) {
             text = t("Пробный период VPN и прокси заканчивается %1. Дальше — %2 в месяц, до 3 устройств.", date(until()), stars());
@@ -799,9 +1094,15 @@ public class TgVpnAccess {
             if (preferences.getLong("reminded_until", 0) == until) return;
             preferences.edit().putLong("reminded_until", until).commit();
             showPayDialog(activity);
-        } else if (needsPayment()) {
+        } else if ("expired".equals(accessState())) {
+            // v2.1: once per end of the access (kept: an update or a restart of the app does not show it again);
+            // "limit" is not about paying (the login keys of an unbound device for today), nothing is offered
             if (expiredShown) return;
             expiredShown = true;
+            final SharedPreferences preferences = prefs();
+            final long until = TextUtils.isEmpty(prefs().getString("access", "")) ? until() : prefs().getLong("access_until", 0);
+            if (preferences.getBoolean("expired_shown", false) && preferences.getLong("expired_shown_until", -1) == until) return;
+            preferences.edit().putBoolean("expired_shown", true).putLong("expired_shown_until", until).commit();
             showPayDialog(activity);
         }
     }

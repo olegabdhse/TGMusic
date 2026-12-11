@@ -5,7 +5,10 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.SystemClock;
@@ -417,6 +420,25 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         deviceId = id;
         sequence = prefs.getInt("seq", 0);
         startRelay();
+        // v2.1: the volume keys (or another app) changed the volume: the remote's line follows
+        try {
+            final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (role == HOST && !applyingVolume) scheduleState();
+                    });
+                }
+            };
+            final IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+            if (Build.VERSION.SDK_INT >= 33) {
+                ApplicationLoader.applicationContext.registerReceiver(volumeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                ApplicationLoader.applicationContext.registerReceiver(volumeReceiver, filter);
+            }
+        } catch (Throwable ignore) {
+        }
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             final NotificationCenter center = NotificationCenter.getInstance(a);
             center.addObserver(this, NotificationCenter.messagePlayingDidStart);
@@ -489,6 +511,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     public void onRepeatChanged() {
         if (applyingRepeat) return;
+        // every player of this app shows the repeat at once (changed in one of them)
+        AndroidUtilities.runOnUIThread(() -> {
+            for (Listener l : new ArrayList<>(listeners)) l.onCastChanged();
+        });
         if (role == HOST) {
             scheduleState();
         } else if (role == REMOTE) {
@@ -503,6 +529,95 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         }
     }
 
+    // v2.1: the volume of the songs is the host's (the same in the app of the computer): the line of the remote tells
+    // the host ("vol", 0..1, one in 200 ms while it moves), the host tells it in its state ("vol").
+    private double remoteVolume = -1;
+    private double volumePending = -1;
+    private long volumeSentAt;
+    private boolean applyingVolume;
+    private final Runnable volumeFlush = new Runnable() {
+        @Override
+        public void run() {
+            if (volumePending < 0) return;
+            sendVolume();
+            AndroidUtilities.runOnUIThread(this, 200);
+        }
+    };
+
+    private static AudioManager audio() {
+        return (AudioManager) ApplicationLoader.applicationContext.getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    /** The volume of this device's music, 0..1. */
+    public static double localVolume() {
+        try {
+            final AudioManager am = audio();
+            final int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            return max > 0 ? am.getStreamVolume(AudioManager.STREAM_MUSIC) / (double) max : 0;
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    private static void setLocalVolume(double value) {
+        try {
+            final AudioManager am = audio();
+            final int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            final int index = (int) Math.round(Math.max(0, Math.min(1, value)) * max);
+            if (index != am.getStreamVolume(AudioManager.STREAM_MUSIC)) am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** The volume the players show: the host's while this device is its remote, else this device's. */
+    public double getVolume() {
+        if (role == REMOTE && remoteVolume >= 0) return remoteVolume;
+        return localVolume();
+    }
+
+    public void setVolume(double value) {
+        value = Math.max(0, Math.min(1, value));
+        if (role != REMOTE) {
+            setLocalVolume(value);
+            return;
+        }
+        remoteVolume = value;
+        volumePending = value;
+        volumeSentAt = SystemClock.elapsedRealtime();
+        AndroidUtilities.cancelRunOnUIThread(volumeFlush);
+        sendVolume();
+        AndroidUtilities.runOnUIThread(volumeFlush, 200);
+    }
+
+    private void sendVolume() {
+        if (role != REMOTE || volumePending < 0) {
+            volumePending = -1;
+            return;
+        }
+        final JSONObject o = command(linkAccount, "cmd", peerId);
+        try {
+            o.put("c", "vol");
+            o.put("val", Math.round(volumePending * 100) / 100.0);
+        } catch (Exception ignore) {
+        }
+        volumePending = -1;
+        volumeSentAt = SystemClock.elapsedRealtime();
+        sendPending(o);
+    }
+
+    /** The volume keys: a step of the volume (on the host while this device is its remote). */
+    public boolean volumeKey(boolean up) {
+        if (role != REMOTE || remoteVolume < 0) return false;
+        int max = 15;
+        try {
+            max = Math.max(1, audio().getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        } catch (Throwable ignore) {
+        }
+        setVolume(remoteVolume + (up ? 1.0 : -1.0) / max);
+        changed();
+        return true;
+    }
+
     private void applyRepeat(boolean one) {
         final int mode = one ? 2 : 0;
         if ((SharedConfig.repeatMode == 2) == one) return;
@@ -513,6 +628,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             applyingRepeat = false;
         }
         changed();
+        if (org.telegram.ui.Components.AudioPlayerAlert.instance != null) org.telegram.ui.Components.AudioPlayerAlert.instance.updateRepeatButton();
     }
 
     /** The host: its player was closed by the cross (here or on the remote) and nothing plays since. */
@@ -773,6 +889,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private int awakeAccount = -1;
 
     private void updateAwake() {
+        if (TgVpnAccess.enabled()) return; // v3: through our server only: no connection of an account is kept up
         int need = -1;
         if (role != IDLE) need = linkAccount;
         else if (incoming != null) need = incomingAccount;
@@ -1045,6 +1162,20 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                     Thread.sleep(2000);
                     continue;
                 }
+                // v3.1: one connection both ways (a WebSocket): the messages come the moment they are sent; the poll
+                // below only while it cannot be opened
+                if (SystemClock.elapsedRealtime() >= socketRetryAt) {
+                    final long[] place = {after};
+                    final boolean worked = runSocket(place) && relayBound;
+                    after = place[0];
+                    if (!worked) {
+                        socketRetryAt = SystemClock.elapsedRealtime() + 60_000;
+                    } else {
+                        backoff = 2000;
+                        Thread.sleep(1000); // a dropped one opens again in a second
+                        continue;
+                    }
+                }
                 final JSONObject answer = TgVpnAccess.castPost("/v1/cast/poll", new JSONObject().put("after", after).put("id", deviceId), 35_000);
                 final int status = answer != null ? answer.optInt("_status") : 0;
                 if (status != 200) {
@@ -1060,8 +1191,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                     }
                     if (status == 403) {
                         // v2.0: not known to the relay: the device is noted for the cast by the bot (apart from the VPN)
-                        relayBound = false;
-                        AndroidUtilities.runOnUIThread(() -> TgVpnAccess.startCastLink(UserConfig.selectedAccount));
+                        relayBound = false; // v3: the server knows the device by its status request (no start of the bot)
                     }
                     Thread.sleep(status == 403 ? 15_000 : backoff);
                     backoff = Math.min(backoff * 2, 60_000);
@@ -1099,12 +1229,246 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         }
     }
 
+    // ===================================================================== v3.1: the WebSocket of the cast
+
+    private volatile long socketRetryAt;
+    private volatile java.io.OutputStream socketOut;
+    private final Object socketWriteLock = new Object();
+    private int socketKey;
+    private final HashMap<Integer, Sent> socketAcks = new HashMap<>();
+
+    /** One connection until it drops; false when it could not be opened at all. "place" is the seq read up to. */
+    private boolean runSocket(long[] place) {
+        final javax.net.ssl.SSLSocket socket = TgVpnAccess.castSocket();
+        if (socket == null) return false;
+        try {
+            final java.io.InputStream in = new java.io.BufferedInputStream(socket.getInputStream());
+            final java.io.OutputStream out = socket.getOutputStream();
+            final byte[] keyBytes = new byte[16];
+            new SecureRandom().nextBytes(keyBytes);
+            final String key = android.util.Base64.encodeToString(keyBytes, android.util.Base64.NO_WRAP);
+            out.write(("GET /v1/cast/ws HTTP/1.1\r\nHost: " + TgVpnAccess.castHost() + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n").getBytes("UTF-8"));
+            out.flush();
+            final StringBuilder head = new StringBuilder();
+            while (!head.toString().endsWith("\r\n\r\n")) {
+                final int b = in.read();
+                if (b < 0 || head.length() > 4096) throw new java.io.IOException("no upgrade");
+                head.append((char) b);
+            }
+            if (!head.toString().startsWith("HTTP/1.1 101")) throw new java.io.IOException("upgrade: " + head.toString().split("\r\n")[0]);
+            synchronized (socketWriteLock) {
+                writeFrame(out, 1, new JSONObject().put("op", "hello").put("code", TgVpnAccess.deviceCode()).put("id", deviceId)
+                        .put("after", place[0]).toString().getBytes("UTF-8"));
+            }
+            socket.setSoTimeout(45_000); // the server says something every 20 s
+            boolean first = true;
+            while (true) {
+                final Object[] frame = readFrame(in);
+                final int opcode = (Integer) frame[0];
+                final byte[] data = (byte[]) frame[1];
+                if (opcode == 8) break;
+                if (opcode == 9) {
+                    synchronized (socketWriteLock) {
+                        writeFrame(out, 10, data);
+                    }
+                    continue;
+                }
+                if (opcode != 1) continue;
+                final JSONObject o = new JSONObject(new String(data, "UTF-8"));
+                final String op = o.optString("op");
+                if ("error".equals(op)) {
+                    if ("unbound".equals(o.optString("error"))) relayBound = false;
+                    break;
+                }
+                relayBound = true;
+                relayOkAt = SystemClock.elapsedRealtime();
+                if (first) {
+                    first = false;
+                    socketOut = out;
+                    AndroidUtilities.runOnUIThread(() -> journal("relay socket on"));
+                }
+                if (o.has("online")) {
+                    final java.util.HashSet<String> online = new java.util.HashSet<>();
+                    final JSONArray ids = o.optJSONArray("online");
+                    if (ids != null) for (int i = 0; i < ids.length(); i++) online.add(ids.optString(i));
+                    relayOnline = online;
+                }
+                if ("msgs".equals(op)) {
+                    place[0] = o.optLong("seq", place[0]);
+                    final JSONArray messages = o.optJSONArray("msgs");
+                    if (messages != null) {
+                        for (int i = 0; i < messages.length(); i++) {
+                            final String json = messages.optString(i);
+                            AndroidUtilities.runOnUIThread(() -> receive(role != IDLE ? linkAccount : UserConfig.selectedAccount, json));
+                        }
+                    }
+                } else if ("hello".equals(op)) {
+                    if (place[0] < 0 || place[0] > o.optLong("seq")) place[0] = o.optLong("seq");
+                } else if ("sent".equals(op) || "fail".equals(op)) {
+                    final boolean ok = "sent".equals(op);
+                    final Sent done;
+                    synchronized (socketAcks) {
+                        done = socketAcks.remove(o.optInt("k"));
+                    }
+                    if (done != null) {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (ok) {
+                                done.done(null);
+                            } else {
+                                final TLRPC.TL_error failed = new TLRPC.TL_error();
+                                failed.code = -1;
+                                failed.text = "RELAY";
+                                done.done(failed);
+                            }
+                        });
+                    }
+                }
+                // nobody needs it now: closed, the loop waits
+                if (relayRole == IDLE && ApplicationLoader.mainInterfacePaused && SystemClock.elapsedRealtime() > relayAwakeUntil) break;
+            }
+            return true;
+        } catch (Exception e) {
+            final String why = e.getClass().getSimpleName() + ": " + e.getMessage();
+            final boolean opened = socketOut != null;
+            AndroidUtilities.runOnUIThread(() -> journal("relay socket " + (opened ? "lost: " : "failed: ") + why));
+            return opened;
+        } finally {
+            socketOut = null;
+            relayOkAt = 0;
+            try {
+                socket.close();
+            } catch (Exception ignore) {
+            }
+            // what waited for its answer goes the other way
+            final ArrayList<Sent> left;
+            synchronized (socketAcks) {
+                left = new ArrayList<>(socketAcks.values());
+                socketAcks.clear();
+            }
+            for (Sent done : left) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    final TLRPC.TL_error failed = new TLRPC.TL_error();
+                    failed.code = -1;
+                    failed.text = "RELAY";
+                    done.done(failed);
+                });
+            }
+        }
+    }
+
+    /** Over the open socket; false when there is none (the request way takes it). */
+    private boolean socketSend(String text, String what, Sent sent) {
+        final java.io.OutputStream out = socketOut;
+        if (out == null) return false;
+        final int key;
+        synchronized (socketAcks) {
+            key = ++socketKey;
+            if (sent != null) socketAcks.put(key, sent);
+        }
+        relaySender.execute(() -> {
+            try {
+                final byte[] data = new JSONObject().put("op", "send").put("k", key).put("msg", text).toString().getBytes("UTF-8");
+                synchronized (socketWriteLock) {
+                    writeFrame(out, 1, data);
+                }
+                AndroidUtilities.runOnUIThread(() -> journal("relay socket sent " + what));
+            } catch (Exception e) {
+                final Sent done;
+                synchronized (socketAcks) {
+                    done = socketAcks.remove(key);
+                }
+                if (done != null) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        final TLRPC.TL_error failed = new TLRPC.TL_error();
+                        failed.code = -1;
+                        failed.text = "RELAY";
+                        done.done(failed);
+                    });
+                }
+            }
+        });
+        if (sent != null) {
+            // no answer in 10 s: failed (the caller sends it again)
+            AndroidUtilities.runOnUIThread(() -> {
+                final Sent done;
+                synchronized (socketAcks) {
+                    done = socketAcks.remove(key);
+                }
+                if (done != null) {
+                    final TLRPC.TL_error failed = new TLRPC.TL_error();
+                    failed.code = -1;
+                    failed.text = "RELAY";
+                    done.done(failed);
+                }
+            }, 10_000);
+        }
+        return true;
+    }
+
+    // a frame of the client: always masked
+    private static void writeFrame(java.io.OutputStream out, int opcode, byte[] data) throws java.io.IOException {
+        final java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream(data.length + 14);
+        frame.write(0x80 | opcode);
+        if (data.length < 126) {
+            frame.write(0x80 | data.length);
+        } else if (data.length < 65536) {
+            frame.write(0x80 | 126);
+            frame.write(data.length >> 8);
+            frame.write(data.length & 0xFF);
+        } else {
+            frame.write(0x80 | 127);
+            for (int i = 7; i >= 0; i--) frame.write((int) (((long) data.length >> (8 * i)) & 0xFF));
+        }
+        final byte[] mask = new byte[4];
+        new SecureRandom().nextBytes(mask);
+        frame.write(mask, 0, 4);
+        for (int i = 0; i < data.length; i++) frame.write(data[i] ^ mask[i & 3]);
+        out.write(frame.toByteArray());
+        out.flush();
+    }
+
+    private static Object[] readFrame(java.io.InputStream in) throws java.io.IOException {
+        final int b1 = in.read(), b2 = in.read();
+        if (b1 < 0 || b2 < 0) throw new java.io.EOFException("closed");
+        long n = b2 & 0x7F;
+        if (n == 126) {
+            n = (readByte(in) << 8) | readByte(in);
+        } else if (n == 127) {
+            n = 0;
+            for (int i = 0; i < 8; i++) n = (n << 8) | readByte(in);
+        }
+        if (n > 1 << 20) throw new java.io.IOException("too long");
+        final byte[] mask = (b2 & 0x80) != 0 ? new byte[]{(byte) readByte(in), (byte) readByte(in), (byte) readByte(in), (byte) readByte(in)} : null;
+        final byte[] data = new byte[(int) n];
+        int got = 0;
+        while (got < n) {
+            final int r = in.read(data, got, (int) n - got);
+            if (r < 0) throw new java.io.EOFException("closed");
+            got += r;
+        }
+        if (mask != null) for (int i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+        return new Object[]{b1 & 0x0F, data};
+    }
+
+    private static int readByte(java.io.InputStream in) throws java.io.IOException {
+        final int b = in.read();
+        if (b < 0) throw new java.io.EOFException("closed");
+        return b;
+    }
+
     private static boolean isRare(String type) {
         return "who".equals(type) || "here".equals(type) || "cast".equals(type) || "accept".equals(type)
             || "decline".equals(type) || "bye".equals(type);
     }
 
     private void send(int account, JSONObject o, Sent sent) {
+        // v3: the cast is of the devices (of one subscription), not of an account: only our server, nothing is sent
+        // from the account (a sent message shows the account online in Telegram)
+        if (TgVpnAccess.enabled()) {
+            relaySend(account, o, sent);
+            return;
+        }
         final String type = o.optString("t");
         if (relayUsable()) {
             if (isRare(type)) {
@@ -1124,6 +1488,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     private void relaySend(int account, JSONObject o, Sent sent) {
         final String text = o.toString();
         final String what = seqOf(o);
+        if (socketSend(text, what, sent)) return;
         relaySender.execute(() -> {
             JSONObject answer = null;
             try {
@@ -1136,13 +1501,13 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                     journal("relay sent " + what);
                     if (sent != null) sent.done(null);
                 } else {
-                    journal("relay failed " + what + ": through Telegram");
+                    journal("relay failed " + what);
                     relayOkAt = 0;
                     if (sent != null) {
-                        try {
-                            sendTelegram(account, new JSONObject(text), sent);
-                        } catch (Exception ignore) {
-                        }
+                        final TLRPC.TL_error failed = new TLRPC.TL_error();
+                        failed.code = -1;
+                        failed.text = "RELAY";
+                        sent.done(failed);
                     }
                 }
             });
@@ -1841,6 +2206,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         if (!keepPlay) remotePlaying = o.optBoolean("play");
         remoteClosed = o.optBoolean("x") && !remotePlaying;
         if (o.has("rp") && SystemClock.elapsedRealtime() - repeatSentAt > 4000) applyRepeat(o.optInt("rp") != 0);
+        if (o.has("vol") && volumePending < 0 && SystemClock.elapsedRealtime() - volumeSentAt > 1500) {
+            remoteVolume = Math.max(0, Math.min(1, o.optDouble("vol", remoteVolume)));
+        }
         // the heart of this device stays until the host applied it: an older state must not flip it back
         if (!(likeSeq > 0 && ack < likeSeq && nowLocal - likeSeqAt < OPTIMISTIC_MS)) remoteLiked = o.optBoolean("lk");
         remoteAt = o.optLong("at");
@@ -1994,6 +2362,9 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         unsentMove = null;
         AndroidUtilities.cancelRunOnUIThread(flushMove);
         playSeq = seekSeq = likeSeq = 0;
+        remoteVolume = -1;
+        volumePending = -1;
+        AndroidUtilities.cancelRunOnUIThread(volumeFlush);
         AndroidUtilities.cancelRunOnUIThread(bufferWatch);
         peerId = null;
         peerName = null;
@@ -2481,6 +2852,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         if (isMusicPlaying()) hostClosed = false;
         if (hostClosed) o.put("x", true);
         o.put("rp", SharedConfig.repeatMode == 2 ? 1 : 0);
+        o.put("vol", Math.round(localVolume() * 100) / 100.0);
     }
 
     /** The value of a seek / like: "val" since v2.0 ("v" is the version of the protocol, old senders overwrote it). */
@@ -2519,6 +2891,11 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             case "repeat":
                 applyRepeat(valueOf(o) != 0);
                 scheduleState();
+                break;
+            case "vol":
+                applyingVolume = true;
+                setLocalVolume(o.optDouble("val", localVolume()));
+                applyingVolume = false;
                 break;
             case "like":
                 // the same as the heart here: the song goes to the saved music or out of it; the state tells the new heart

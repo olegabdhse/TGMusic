@@ -1014,7 +1014,18 @@ struct Hit {
 		&& (SystemMusic::SourceVolume() >= 0.);
 }
 
+// v2.1: a remote of a cast: the volume line is the host's.
+[[nodiscard]] Main::Session *CastVolumeSession() {
+	const auto session = Cast::RemoteSession();
+	return (session && Cast::Remote(session).volume >= 0.)
+		? session
+		: nullptr;
+}
+
 [[nodiscard]] float64 CurrentVolume() {
+	if (const auto session = CastVolumeSession()) {
+		return Cast::Remote(session).volume;
+	}
 	if (OutsideVolume()) {
 		return SystemMusic::SourceVolume();
 	}
@@ -1023,6 +1034,10 @@ struct Hit {
 
 void SetSongVolumeValue(float64 value) {
 	value = std::clamp(value, 0., 1.);
+	if (const auto session = CastVolumeSession()) {
+		Cast::RemoteVolume(session, value);
+		return;
+	}
 	if (OutsideVolume()) {
 		SystemMusic::SetSourceVolume(value);
 		return;
@@ -1035,7 +1050,9 @@ void SetSongVolumeValue(float64 value) {
 // The volume before the mute, for each app (and Telegram).
 [[nodiscard]] float64 &MutedVolume() {
 	static auto map = base::flat_map<QString, float64>();
-	const auto key = OutsideVolume()
+	const auto key = CastVolumeSession()
+		? u"cast"_q
+		: OutsideVolume()
 		? SystemMusic::Current().appId
 		: QString();
 	const auto i = map.find(key);
@@ -5691,8 +5708,12 @@ private:
 				if (active) {
 					// Repeat is for the one song: the next one plays without
 					// it, as in the TG Check app.
+					// On a remote of a cast the host decides (its own song
+					// change turns it off there, and "rp" brings it here).
 					auto &settings = Core::App().settings();
-					if (was && settings.playerRepeatMode() == Media::RepeatMode::One) {
+					if (was
+						&& Cast::CurrentMode(_session) != Cast::Mode::Remote
+						&& settings.playerRepeatMode() == Media::RepeatMode::One) {
 						settings.setPlayerRepeatMode(Media::RepeatMode::None);
 						Core::App().saveSettingsDelayed();
 					}

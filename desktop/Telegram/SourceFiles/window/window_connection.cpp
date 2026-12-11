@@ -19,6 +19,10 @@ TG Check: the connection choice, see window_connection.h.
 #include "main/main_domain.h"
 #include <QtCore/QPointer>
 #include "main/main_session.h"
+#include "window/window_cast.h"
+#include "history/history.h"
+#include "data/data_folder.h"
+#include <QtGui/QClipboard>
 #include "apiwrap.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -62,6 +66,7 @@ TG Check: the connection choice, see window_connection.h.
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 #include <QtNetwork/QSslCertificate>
+#include <QtNetwork/QSslSocket>
 #include <QtNetwork/QSslConfiguration>
 #include <QtNetwork/QSslError>
 #include <QtCore/QRandomGenerator>
@@ -237,6 +242,10 @@ struct Access {
 	TimeId warnedUntil = 0;
 	// Unbound by its owner in the bot: not bound again by itself.
 	bool unbound = false;
+	// v3: the state of the subscription of the device while it reaches
+	// Telegram with a login key (no access): "expired".
+	QString access;
+	TimeId accessUntil = 0;
 };
 
 [[nodiscard]] Access &CurrentAccess() {
@@ -261,6 +270,14 @@ struct Access {
 
 [[nodiscard]] bool HasDeviceKey(const Access &access) {
 	return ActiveState(access.state) && !access.uuid.isEmpty();
+}
+
+// v3: the state of the subscription: the device's own, or that of its
+// profile while it has only a login key.
+[[nodiscard]] QString AccessState(const Access &access) {
+	return (!ActiveState(access.state) && !access.access.isEmpty())
+		? access.access
+		: access.state;
 }
 
 [[nodiscard]] bool HasLoginKey(const Access &access) {
@@ -338,7 +355,8 @@ void SaveAccess() {
 // the tunnel or the proxy of Windows.
 void AskVpnServer(
 		const QString &path,
-		Fn<void(QJsonObject answer, int status)> done) {
+		Fn<void(QJsonObject answer, int status)> done,
+		QJsonObject extra = QJsonObject()) {
 	static auto network = (QNetworkAccessManager*)nullptr;
 	if (!network) {
 		network = new QNetworkAccessManager(QCoreApplication::instance());
@@ -356,6 +374,25 @@ void AskVpnServer(
 	body.insert(u"platform"_q, system);
 	body.insert(u"name"_q, QSysInfo::machineHostName());
 	body.insert(u"app"_q, u"TGMusic "_q + QString::fromLatin1(TGC_DESKTOP_VERSION));
+	// The machine (MachineGuid of Windows), only as a hash: a reinstall or a
+	// second copy on the same machine replaces its old place in the limit,
+	// two machines with the same name never do.
+	static const auto machine = [] {
+		const auto id = QSysInfo::machineUniqueId();
+		return id.isEmpty()
+			? QString()
+			: QString::fromLatin1(QCryptographicHash::hash(
+				"tgmusic-machine:" + id,
+				QCryptographicHash::Sha256).toHex().left(32));
+	}();
+	if (!machine.isEmpty()) {
+		body.insert(u"machine"_q, machine);
+	}
+	// v3: the subscription on the devices (no start of the bot to bind).
+	body.insert(u"v"_q, 2);
+	for (auto i = extra.begin(); i != extra.end(); ++i) {
+		body.insert(i.key(), i.value());
+	}
 	const auto reply = network->post(
 		request,
 		QJsonDocument(body).toJson(QJsonDocument::Compact));
@@ -400,6 +437,11 @@ void ApplyAccessAnswer(const QJsonObject &answer) {
 	access.uuid = answer.value(u"uuid"_q).toString();
 	access.port = answer.value(u"port"_q).toInt();
 	access.unbound = answer.value(u"unbound"_q).toBool();
+	access.access = ActiveState(access.state)
+		? QString()
+		: answer.value(u"access"_q).toString();
+	access.accessUntil = TimeId(
+		answer.value(u"access_until"_q).toVariant().toLongLong());
 	access.links = QStringList();
 	for (const auto &value : answer.value(u"links"_q).toArray()) {
 		const auto link = value.toString().trimmed();
@@ -1424,13 +1466,16 @@ void WatchForPayment() {
 
 // The bot: in the app when signed in, else the browser (the phone).
 void OpenBot(const QString &start) {
-	if (start == u"pay"_q) {
+	// v3: the payment is for this device, whoever pays: its code goes too.
+	const auto pay = (start == u"pay"_q);
+	if (pay) {
 		WatchForPayment();
 	}
+	const auto link = BotLink(pay ? (u"p_"_q + DeviceCode()) : start);
 	if (SignedInWindow()) {
-		UrlClickHandler::Open(BotLink(start));
+		UrlClickHandler::Open(link);
 	} else {
-		QDesktopServices::openUrl(QUrl(BotLink(start)));
+		QDesktopServices::openUrl(QUrl(link));
 	}
 }
 
@@ -1495,7 +1540,7 @@ void MaybeWarnAccess() {
 			? Window::Tr(u"Пробный период VPN и прокси заканчивается %1. Дальше — %2 в месяц, до 3 устройств."_q).arg(UntilText(access.until), PriceText())
 			: Window::Tr(u"Оплаченный доступ к VPN и прокси заканчивается %1. Продлите его, чтобы соединение не прервалось."_q).arg(UntilText(access.until));
 		ShowPayBox(window->uiShow(), text);
-	} else if (access.state == u"expired"_q) {
+	} else if (AccessState(access) == u"expired"_q) {
 		static auto warned = false;
 		if (!warned) {
 			warned = true;
@@ -1504,20 +1549,32 @@ void MaybeWarnAccess() {
 	}
 }
 
-// Signed in with no device key yet: the bot is started from this account
-// with the code of the device (Telegram tells the bot who it is), then the
-// state is asked until the key comes.
+// v3: the server knows the device by itself (no start of the bot to bind
+// it); the chat of the bot is put into the archive, once a run and account.
+void ArchiveBotChat(base::weak_ptr<Main::Session> weak, PeerId id, int attempt) {
+	const auto session = weak.get();
+	if (!session) {
+		return;
+	}
+	const auto history = session->data().historyLoaded(id);
+	if (history && history->inChatList()) {
+		if (!history->folder()) {
+			session->api().toggleHistoryArchived(history, true, [] {});
+		}
+		return;
+	}
+	if (attempt < 6) {
+		base::call_delayed(5000, [=] { ArchiveBotChat(weak, id, attempt + 1); });
+	}
+}
+
 void BindDevice(not_null<Main::Session*> session) {
 	static auto bound = base::flat_set<uint64>();
-	const auto &access = CurrentAccess();
-	if (!PaidVpn()
-		|| HasDeviceKey(access)
-		|| access.state == u"expired"_q
-		|| access.unbound
-		|| bound.contains(session->uniqueId())) {
+	if (!PaidVpn() || bound.contains(session->uniqueId())) {
 		return;
 	}
 	bound.emplace(session->uniqueId());
+	const auto &access = CurrentAccess();
 	const auto username = access.bot.isEmpty()
 		? u"TgMusic_off_bot"_q
 		: access.bot;
@@ -1538,6 +1595,10 @@ void BindDevice(not_null<Main::Session*> session) {
 			peerFromMTP(result.data().vpeer()));
 		const auto bot = peer ? peer->asUser() : nullptr;
 		if (!bot) {
+			return;
+		}
+		ArchiveBotChat(weak, bot->id, 0);
+		if (true) {
 			return;
 		}
 		session->api().request(MTPmessages_StartBot(
@@ -1600,14 +1661,13 @@ void StartAccessWatch() {
 	// seconds until it is, the session comes later than this start).
 	const auto bind = new QTimer(QCoreApplication::instance());
 	QObject::connect(bind, &QTimer::timeout, [=] {
-		if (HasDeviceKey(CurrentAccess())
-			|| CurrentAccess().state == u"expired"_q) {
-			return;
-		}
 		if (!Core::App().domain().started()) {
 			return;
 		}
 		auto &account = Core::App().domain().active();
+		if (account.sessionExists()) {
+			Window::Cast::Start(&account.session());
+		}
 		if (account.sessionExists()
 			&& account.mtp().dcstate() == MTP::ConnectedState) {
 			BindDevice(&account.session());
@@ -1617,6 +1677,89 @@ void StartAccessWatch() {
 }
 
 } // namespace
+
+QString VpnDeviceCode() {
+	return DeviceCode();
+}
+
+bool VpnIsAccessBot(const QString &username) {
+	if (!PaidVpn()) {
+		return false;
+	}
+	LoadAccess();
+	const auto &bot = CurrentAccess().bot;
+	return !username.compare(
+		bot.isEmpty() ? u"TgMusic_off_bot"_q : bot,
+		Qt::CaseInsensitive);
+}
+
+// v3: a link for another device to join the subscription of this one.
+void ShowVpnInviteBox(std::shared_ptr<Ui::Show> show) {
+	AskVpnServer(u"/v1/invite"_q, [=](QJsonObject answer, int status) {
+		const auto link = answer.value(u"link"_q).toString();
+		if (status != 200 || link.isEmpty()) {
+			const auto error = answer.value(u"error"_q).toString();
+			show->showToast((error == u"unpaid"_q)
+				? Window::Tr(u"Пригласить устройство можно только из оплаченной подписки."_q)
+				: (error == u"limit"_q)
+				? Window::Tr(u"В подписке уже 3 устройства. Отвяжите одно в боте, чтобы добавить новое."_q)
+				: Window::Tr(u"Не удалось связаться с сервером, попробуйте позже."_q));
+			return;
+		}
+		show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(Window::Tr(u"Пригласить устройство"_q)));
+			box->setWidth(style::ConvertScale(380));
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				Window::Tr(u"Откройте эту ссылку в TGMusic на устройстве, которое нужно подключить. Ссылка работает сутки и один раз."_q),
+				st::boxLabel));
+			const auto label = box->addRow(
+				object_ptr<Ui::FlatLabel>(box, link, st::boxLabel),
+				style::margins(st::boxRowPadding.left(), style::ConvertScale(10), st::boxRowPadding.right(), 0));
+			label->setSelectable(true);
+			box->addButton(rpl::single(Window::Tr(u"Копировать"_q)), [=] {
+				QGuiApplication::clipboard()->setText(link);
+				show->showToast(Window::Tr(u"Ссылка скопирована"_q));
+			});
+			box->addButton(rpl::single(Window::Tr(u"Закрыть"_q)), [=] {
+				box->closeBox();
+			});
+		}));
+	});
+}
+
+// v3: an invite opened in this app: this device joins that subscription.
+void VpnJoinInvite(std::shared_ptr<Ui::Show> show, const QString &token) {
+	if (!PaidVpn() || token.isEmpty()) {
+		return;
+	}
+	show->showBox(Ui::MakeConfirmBox({
+		.text = Window::Tr(u"Подключить это устройство к подписке по приглашению?"_q),
+		.confirmed = [=](Fn<void()> close) {
+			close();
+			auto extra = QJsonObject();
+			extra.insert(u"token"_q, token);
+			AskVpnServer(u"/v1/join"_q, [=](QJsonObject answer, int status) {
+				if (status == 200) {
+					ApplyAccessAnswer(answer);
+					show->showToast(Window::Tr(u"Устройство подключено к подписке."_q));
+					return;
+				}
+				const auto error = answer.value(u"error"_q).toString();
+				show->showToast((error == u"invite"_q)
+					? Window::Tr(u"Приглашение недействительно: оно уже использовано или прошли сутки."_q)
+					: (error == u"limit"_q)
+					? Window::Tr(u"В подписке уже 3 устройства. Пусть владелец отвяжет одно в боте."_q)
+					: (error == u"last"_q)
+					? Window::Tr(u"Это устройство — последнее в своей оплаченной подписке, перенести его нельзя."_q)
+					: Window::Tr(u"Не удалось связаться с сервером, попробуйте позже."_q));
+			}, extra);
+		},
+		.confirmText = Window::Tr(u"Подключить"_q),
+		.cancelText = Window::Tr(u"Отмена"_q),
+		.title = Window::Tr(u"VPN и прокси"_q),
+	}));
+}
 
 QString VpnTitleText() {
 	if (!PaidVpn()) {
@@ -1636,7 +1779,7 @@ QString VpnTitleText() {
 			QDateTime::fromSecsSinceEpoch(access.until).toString(u"dd.MM.yyyy"_q));
 	} else if (access.state == u"exempt"_q) {
 		return Window::Tr(u"VPN и прокси: бесплатно"_q);
-	} else if (access.state == u"expired"_q) {
+	} else if (AccessState(access) == u"expired"_q) {
 		return Window::Tr(u"VPN и прокси не оплачены"_q);
 	}
 	return QString();
@@ -1651,7 +1794,7 @@ bool VpnNeedsPayment() {
 		return false;
 	}
 	LoadAccess();
-	const auto &state = CurrentAccess().state;
+	const auto state = AccessState(CurrentAccess());
 	return (state == u"expired"_q) || (state == u"limit"_q);
 }
 
@@ -1662,7 +1805,7 @@ void VpnPay() {
 // The login page with the access ended: the bot by a QR code (the phone has
 // Telegram), the app connects by itself once paid.
 void ShowVpnPayBox(std::shared_ptr<Ui::Show> show) {
-	const auto link = BotLink(u"pay"_q);
+	const auto link = BotLink(u"p_"_q + DeviceCode());
 	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(Window::Tr(u"VPN и прокси"_q)));
 		box->setWidth(style::ConvertScale(360));
@@ -1686,6 +1829,7 @@ void ShowVpnPayBox(std::shared_ptr<Ui::Show> show) {
 			p.drawImage(QRect(QPoint(x, style::ConvertScale(8)), size), qr);
 		}, image->lifetime());
 		box->addButton(rpl::single(Window::Tr(u"Открыть бота"_q)), [=] {
+			WatchForPayment();
 			QDesktopServices::openUrl(QUrl(link));
 		});
 		box->addButton(rpl::single(Window::Tr(u"Закрыть"_q)), [=] {
@@ -1976,6 +2120,9 @@ private:
 void ShowConnectionPanel(
 		std::shared_ptr<Ui::Show> show,
 		not_null<Main::Account*> account) {
+	if (PaidVpn()) {
+		LoadAccess();
+	}
 	const auto current = SavedChoice();
 	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(Window::Tr(u"Подключение"_q)));
@@ -2034,8 +2181,14 @@ void ShowConnectionPanel(
 				object_ptr<VpnBotCard>(box),
 				style::margins(st::boxRowPadding.left(), Px(10), st::boxRowPadding.right(), 0));
 			card->setClickedCallback([=] {
-				OpenBot(QString());
+				OpenBot(VpnNeedsPayment() ? u"pay"_q : QString());
 			});
+			const auto state = AccessState(CurrentAccess());
+			if (state == u"paid"_q || state == u"exempt"_q) {
+				box->addLeftButton(
+					rpl::single(Window::Tr(u"Пригласить устройство"_q)),
+					[=] { ShowVpnInviteBox(show); });
+			}
 		}
 		Ui::AddSkip(box->verticalLayout());
 		const auto report = [=](QString text) {
@@ -2141,6 +2294,205 @@ void CastRelayPost(
 		}
 		done(QJsonDocument::fromJson(reply->readAll()).object(), status);
 	});
+}
+
+// v3.1: the WebSocket of the cast: one connection both ways.
+struct CastSocket::Private {
+	QSslSocket socket;
+	QByteArray buffer;
+	bool upgraded = false;
+	bool open = false;
+	bool closedFired = false;
+	QJsonObject hello;
+	Callbacks callbacks;
+	base::Timer watchdog;
+	crl::time lastData = 0;
+};
+
+CastSocket::CastSocket(QJsonObject hello, Callbacks callbacks)
+: _p(std::make_unique<Private>()) {
+	_p->hello = std::move(hello);
+	_p->callbacks = std::move(callbacks);
+	const auto p = _p.get();
+	const auto api = QString::fromUtf8(TGC_VPN_API).trimmed();
+	const auto colon = api.lastIndexOf(':');
+	const auto host = (colon > 0) ? api.mid(0, colon) : api;
+	const auto port = (colon > 0) ? api.mid(colon + 1).toInt() : 443;
+	const auto pin = QByteArray(TGC_VPN_PIN).trimmed().toLower();
+	const auto pinned = [=] {
+		return !pin.isEmpty() && (p->socket.peerCertificate(
+		).digest(QCryptographicHash::Sha256).toHex() == pin);
+	};
+	const auto fail = [=] {
+		if (p->closedFired) {
+			return;
+		}
+		p->closedFired = true;
+		const auto wasOpen = p->open;
+		p->open = false;
+		p->watchdog.cancel();
+		p->socket.abort();
+		if (const auto closed = p->callbacks.closed) {
+			// The owner may destroy this object in the callback.
+			crl::on_main(&p->socket, [=] { closed(wasOpen); });
+		}
+	};
+	const auto writeFrame = [=](int opcode, const QByteArray &data) {
+		auto frame = QByteArray();
+		frame.append(char(0x80 | opcode));
+		const auto n = data.size();
+		if (n < 126) {
+			frame.append(char(0x80 | n));
+		} else if (n < 65536) {
+			frame.append(char(0x80 | 126));
+			frame.append(char((n >> 8) & 0xFF));
+			frame.append(char(n & 0xFF));
+		} else {
+			frame.append(char(0x80 | 127));
+			for (auto i = 7; i >= 0; --i) {
+				frame.append(char((quint64(n) >> (8 * i)) & 0xFF));
+			}
+		}
+		const auto mask = base::RandomValue<quint32>();
+		const char m[4] = {
+			char(mask & 0xFF),
+			char((mask >> 8) & 0xFF),
+			char((mask >> 16) & 0xFF),
+			char((mask >> 24) & 0xFF),
+		};
+		frame.append(m, 4);
+		for (auto i = 0; i != n; ++i) {
+			frame.append(char(data[i] ^ m[i & 3]));
+		}
+		p->socket.write(frame);
+	};
+	_write = writeFrame;
+	QObject::connect(&p->socket, &QSslSocket::sslErrors, [=](
+			const QList<QSslError> &errors) {
+		if (pinned()) {
+			p->socket.ignoreSslErrors(errors);
+		}
+	});
+	QObject::connect(&p->socket, &QSslSocket::encrypted, [=] {
+		if (!pinned()) {
+			fail();
+			return;
+		}
+		auto key = QByteArray(16, Qt::Uninitialized);
+		base::RandomFill(key.data(), key.size());
+		p->socket.write(("GET /v1/cast/ws HTTP/1.1\r\nHost: "
+			+ host.toUtf8()
+			+ "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+			"Sec-WebSocket-Key: " + key.toBase64()
+			+ "\r\nSec-WebSocket-Version: 13\r\n\r\n"));
+	});
+	QObject::connect(&p->socket, &QSslSocket::readyRead, [=] {
+		p->buffer.append(p->socket.readAll());
+		p->lastData = crl::now();
+		if (!p->upgraded) {
+			const auto end = p->buffer.indexOf("\r\n\r\n");
+			if (end < 0) {
+				if (p->buffer.size() > 4096) {
+					fail();
+				}
+				return;
+			}
+			if (!p->buffer.startsWith("HTTP/1.1 101")) {
+				fail();
+				return;
+			}
+			p->buffer.remove(0, end + 4);
+			p->upgraded = true;
+			writeFrame(1, QJsonDocument(p->hello).toJson(
+				QJsonDocument::Compact));
+		}
+		while (p->buffer.size() >= 2) {
+			const auto b1 = uchar(p->buffer[0]);
+			const auto b2 = uchar(p->buffer[1]);
+			auto offset = 2;
+			quint64 n = b2 & 0x7F;
+			if (n == 126) {
+				if (p->buffer.size() < 4) {
+					return;
+				}
+				n = (quint64(uchar(p->buffer[2])) << 8)
+					| uchar(p->buffer[3]);
+				offset = 4;
+			} else if (n == 127) {
+				if (p->buffer.size() < 10) {
+					return;
+				}
+				n = 0;
+				for (auto i = 0; i != 8; ++i) {
+					n = (n << 8) | uchar(p->buffer[2 + i]);
+				}
+				offset = 10;
+			}
+			if (n > (1U << 20)) {
+				fail();
+				return;
+			}
+			if (quint64(p->buffer.size()) < offset + n) {
+				return;
+			}
+			const auto data = p->buffer.mid(offset, int(n));
+			p->buffer.remove(0, offset + int(n));
+			const auto opcode = int(b1 & 0x0F);
+			if (opcode == 8) {
+				fail();
+				return;
+			} else if (opcode == 9) {
+				writeFrame(10, data);
+				continue;
+			} else if (opcode != 1) {
+				continue;
+			}
+			const auto o = QJsonDocument::fromJson(data).object();
+			if (!p->open) {
+				p->open = true;
+				if (const auto opened = p->callbacks.opened) {
+					opened();
+				}
+			}
+			if (const auto message = p->callbacks.message) {
+				message(o);
+			}
+			if (p->closedFired) {
+				return;
+			}
+		}
+	});
+	QObject::connect(&p->socket, &QSslSocket::disconnected, fail);
+	QObject::connect(&p->socket, &QSslSocket::errorOccurred, fail);
+	// The server says something every 20 s: a silent minute is a dead line.
+	p->watchdog.setCallback([=] {
+		if (crl::now() - p->lastData > crl::time(45000)) {
+			fail();
+		}
+	});
+	p->lastData = crl::now();
+	p->watchdog.callEach(crl::time(5000));
+	p->socket.setProxy(QNetworkProxy::NoProxy);
+	p->socket.setPeerVerifyMode(QSslSocket::VerifyNone);
+	p->socket.connectToHostEncrypted(host, quint16(port));
+	p->socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+}
+
+CastSocket::~CastSocket() {
+	_p->closedFired = true;
+	_p->socket.abort();
+}
+
+bool CastSocket::isOpen() const {
+	return _p->open;
+}
+
+bool CastSocket::send(const QJsonObject &o) {
+	if (!_p->open) {
+		return false;
+	}
+	_write(1, QJsonDocument(o).toJson(QJsonDocument::Compact));
+	return true;
 }
 
 void StartCastLink(not_null<Main::Session*> session) {

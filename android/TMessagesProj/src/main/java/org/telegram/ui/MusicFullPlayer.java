@@ -31,6 +31,7 @@ import java.util.Collections;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -109,6 +110,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     private final TextView title, artist, smallTitle, smallArtist, position, duration, lyricsStatus;
     private final MorphPill lyricsButton;
     private final SeekLine seekLine;
+    private final MusicVolumeLine volumeLine;
     private final ImageView repeatButton;
     private final Glyph heart;
     private final Glyph nextButton; // hidden while nothing comes after the song
@@ -214,7 +216,19 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         title = text(context, 22, true, 0xFFFFFFFF);
         coverPage.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 28, 18, 28, 0));
         artist = text(context, 16, false, 0xB3FFFFFF);
-        coverPage.addView(artist, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 28, 4, 28, 6));
+        // v2.1: the artist, and the volume on its right (the host's while this device is its remote)
+        final LinearLayout artistRow = new LinearLayout(context);
+        artistRow.setOrientation(LinearLayout.HORIZONTAL);
+        artistRow.setGravity(Gravity.CENTER_VERTICAL);
+        coverPage.addView(artistRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 28, 4, 22, 6));
+        artistRow.addView(artist, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        final MusicVolumeLine.Speaker speaker = new MusicVolumeLine.Speaker(context);
+        speaker.setColor(0xB3FFFFFF);
+        speaker.setOnClickListener(v -> toggleMute());
+        artistRow.addView(speaker, LayoutHelper.createLinear(26, 24, 12, 0, 0, 0));
+        volumeLine = new MusicVolumeLine(context, false);
+        volumeLine.setColors(0xFFFFFFFF, 0x99FFFFFF, 0x40FFFFFF);
+        artistRow.addView(volumeLine, LayoutHelper.createLinear(84, 24));
 
         lyricsPage = new LinearLayout(context);
         lyricsPage.setOrientation(LinearLayout.VERTICAL);
@@ -340,6 +354,20 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         }
     }
 
+    private static float mutedFrom = 0.5f;
+
+    /** The speaker by the artist: mutes, and gives back the volume it had. */
+    private static void toggleMute() {
+        final MusicCast cast = MusicCast.getInstance();
+        final float v = (float) cast.getVolume();
+        if (v > 0.01f) {
+            mutedFrom = v;
+            cast.setVolume(0);
+        } else {
+            cast.setVolume(Math.max(0.1f, mutedFrom));
+        }
+    }
+
     private static void addButton(LinearLayout row, View button, int size) {
         final FrameLayout cell = new FrameLayout(row.getContext());
         row.addView(cell, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f));
@@ -404,6 +432,22 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         coverBox.setAlpha(0f);
         onNextDraw(page, this::animateOpen);
         page.post(ticker);
+    }
+
+    // v2.1: the volume keys while this device is a remote: the volume of the host
+    @Override
+    public boolean onKeyDown(int keyCode, @NonNull KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+                && MusicCast.getInstance().volumeKey(keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, @NonNull KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && remote()) return true;
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

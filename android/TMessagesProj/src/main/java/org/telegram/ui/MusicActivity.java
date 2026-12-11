@@ -629,8 +629,14 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     private Bitmap tappedCover;
     private final android.graphics.RectF tappedRect = new android.graphics.RectF();
     private long tappedAt;
+    private float tappedRadius;
 
     private void rememberTappedCover(View row) {
+        rememberTappedCover(row, dp(10));
+    }
+
+    private void rememberTappedCover(View row, float radius) {
+        tappedRadius = radius;
         tappedCover = null;
         if (root == null) return;
         final BackupImageView image = findImage(row);
@@ -691,7 +697,16 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             final ImageView flying = new ImageView(root.getContext());
             flying.setScaleType(ImageView.ScaleType.CENTER_CROP);
             flying.setImageBitmap(bitmap);
-            roundCorners(flying, dp(10));
+            // the corners go from those of the tapped cover to those of the player, whatever the scale on the way
+            final float startRadius = tappedRadius, endRadius = dp(12);
+            final float[] radius = {startRadius};
+            flying.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, Outline outline) {
+                    outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius[0]);
+                }
+            });
+            flying.setClipToOutline(true);
             root.addView(flying, new FrameLayout.LayoutParams((int) from.width(), (int) from.height()));
             flying.setPivotX(0);
             flying.setPivotY(0);
@@ -701,6 +716,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 .scaleX(target.getWidth() / Math.max(1f, from.width()))
                 .scaleY(target.getHeight() / Math.max(1f, from.height()))
                 .setDuration(460).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .setUpdateListener(a -> {
+                    final float f = a.getAnimatedFraction();
+                    final float scale = Math.max(0.05f, flying.getScaleX());
+                    radius[0] = (startRadius + (endRadius - startRadius) * f) / scale;
+                    flying.invalidateOutline();
+                })
                 .withEndAction(() -> {
                     target.setAlpha(1f);
                     root.removeView(flying);
@@ -1175,6 +1196,23 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     }
 
     private class MiniPlayer extends LinearLayout {
+        private LinearLayout seekGroup;
+        private MusicVolumeLine volumeLine;
+        private MusicVolumeLine.Speaker speaker;
+        private final Runnable hideVolume = () -> showVolume(false);
+
+        private void showVolume(boolean show) {
+            removeCallbacks(hideVolume);
+            final View in = show ? volumeLine : seekGroup, out = show ? seekGroup : volumeLine;
+            if (in.getVisibility() == VISIBLE && out.getVisibility() != VISIBLE) return;
+            out.animate().cancel();
+            in.animate().cancel();
+            out.animate().alpha(0f).setDuration(150).withEndAction(() -> out.setVisibility(GONE)).start();
+            in.setAlpha(0f);
+            in.setVisibility(VISIBLE);
+            in.animate().alpha(1f).setDuration(200).start();
+            if (show) postDelayed(hideVolume, 4000);
+        }
         private final BackupImageView cover;
         private final TextView title, artist, position, duration;
         private final ImageView playButton, repeatButton, closeButton;
@@ -1275,12 +1313,29 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             bottom.setOrientation(HORIZONTAL);
             bottom.setGravity(Gravity.CENTER_VERTICAL);
             addView(bottom, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 28, 0, 2, 0, 0));
+            // v2.1: the seek line, or (the speaker pressed) the volume in its place: the player keeps its height
+            final FrameLayout slot = new FrameLayout(context);
+            bottom.addView(slot, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f));
+            seekGroup = new LinearLayout(context);
+            seekGroup.setOrientation(HORIZONTAL);
+            seekGroup.setGravity(Gravity.CENTER_VERTICAL);
+            slot.addView(seekGroup, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             position = line(context, 11, false);
-            bottom.addView(position, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            seekGroup.addView(position, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
             line = new SeekLine(context);
-            bottom.addView(line, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 2, 0, 2, 0));
+            seekGroup.addView(line, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 2, 0, 2, 0));
             duration = line(context, 11, false);
-            bottom.addView(duration, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            seekGroup.addView(duration, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            volumeLine = new MusicVolumeLine(context, false);
+            volumeLine.setVisibility(GONE);
+            volumeLine.setOnTouched(() -> {
+                removeCallbacks(hideVolume);
+                postDelayed(hideVolume, 4000);
+            });
+            slot.addView(volumeLine, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            speaker = new MusicVolumeLine.Speaker(context);
+            speaker.setOnClickListener(v -> showVolume(volumeLine.getVisibility() != VISIBLE));
+            bottom.addView(speaker, LayoutHelper.createLinear(32, 28));
             castButton = new MusicCastButton(context, 17);
             bottom.addView(castButton, LayoutHelper.createLinear(32, 28));
             repeatButton = new ImageView(context);
@@ -1420,6 +1475,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             repeatButton.setColorFilter(new PorterDuffColorFilter(SharedConfig.repeatMode == 2 ? accent : secondary, PorterDuff.Mode.SRC_IN));
             castButton.setColors(secondary, accent);
             line.setColors(ColorUtils.setAlphaComponent(text, 40), accent);
+            volumeLine.setColors(accent, secondary, ColorUtils.setAlphaComponent(text, 40));
+            speaker.setColor(secondary);
             heart.setColor(shown != null && hub != null && hub.isFavorite(shown) ? 0xFFE5484D : secondary);
         }
 
@@ -1450,7 +1507,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 postDelayed(this, 500);
             }
         };
-        private final MusicCast.Listener castListener = () -> updatePlayer(); // the header's cast button too
+        private final MusicCast.Listener castListener = () -> {
+            updatePlayer(); // the header's cast button too
+            updateColors(); // the repeat: changed in another player or by the other device of a cast
+        };
         private final MusicHub.Listener coverListener = () -> {
             if (isRemote()) update(); // the key holds the cover's address: only a found one is set
         };
@@ -1567,6 +1627,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 title.setText(name);
                 artist.setText(playing.getMusicAuthor(false));
                 duration.setText(AndroidUtilities.formatShortDuration((int) playing.getDuration()));
+                shownTotalSec = (int) playing.getDuration();
             }
             playDrawable.setPause(!controller.isMessagePaused());
             next.setVisibility(controller.hasNextMusic() ? VISIBLE : INVISIBLE); // hidden while nothing comes after the song
@@ -1582,6 +1643,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 final long at = cast.getRemotePositionMs(), total = cast.getRemoteDuration() * 1000L;
                 line.setProgress(total > 0 ? Math.min(1f, at / (float) total) : 0);
                 position.setText(AndroidUtilities.formatShortDuration((int) (at / 1000)));
+                shownTotalSec = -1;
                 return;
             }
             // Any audio (the songs of the bots are often not marked as music): the position from the player itself.
@@ -1594,7 +1656,15 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             if (total <= 0) total = Math.max(0, controller.getDuration());
             line.setProgress(total > 0 ? Math.min(1f, at / (float) total) : playing.audioProgress);
             position.setText(AndroidUtilities.formatShortDuration((int) (at / 1000)));
+            // the length of a song is often known only once the player opened it: shown then, not left at 0:00
+            final int totalSec = (int) (total / 1000);
+            if (totalSec != shownTotalSec) {
+                shownTotalSec = totalSec;
+                duration.setText(AndroidUtilities.formatShortDuration(Math.max(0, totalSec)));
+            }
         }
+
+        private int shownTotalSec = -1;
     }
 
     // ===================================================================== Tiles
@@ -1664,7 +1734,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             }
             if (near) showCover();
             updateOnAir();
-            setOnClickListener(v -> hub.play(list, value));
+            setOnClickListener(v -> {
+                rememberTappedCover(this, dp(14));
+                hub.play(list, value);
+            });
         }
 
         // v2.0: a tile that gets another song while it is on the screen flows from the old one into the new one: a picture of
