@@ -159,6 +159,21 @@ struct Track {
 	TimeId playedAt = 0;
 };
 
+// The chart and the picked playlists are of the app, not of an account:
+// the page of the account switched to shows them as they were, a new page
+// (made on every switch) used to start with no chart and pick again.
+struct SharedShelves {
+	std::vector<Track> chart;
+	crl::time chartLoaded = 0;
+	bool playlistsKnown = false;
+};
+
+[[nodiscard]] SharedShelves &Shelves() {
+	static auto result = SharedShelves();
+	return result;
+}
+
+
 [[nodiscard]] std::optional<Track> TrackFromItem(not_null<HistoryItem*> item) {
 	const auto media = item->media();
 	const auto document = media ? media->document() : nullptr;
@@ -2907,6 +2922,7 @@ public:
 	Fn<void(Track)> playAlone;
 	Fn<void(Playlist)> openPlaylist;
 	Fn<void(Playlist)> removePlaylist;
+	Fn<void(Playlist)> addToPlaylist;
 	Fn<void(Track)> removeTrack;
 	Fn<void()> closePlaylist;
 	Fn<void(not_null<PeerData*>)> openChat;
@@ -3877,9 +3893,34 @@ private:
 				play(std::move(tracks), 0);
 			}
 		});
+		auto removeLeft = shuffle.right() + Px(10);
+		if (playlist.imported && !playlist.link.startsWith(u"heard:"_q)) {
+			// The user's own playlist: more songs by the name or a link.
+			const auto font = FontOf(st::semiboldFont, 13);
+			const auto label = Window::Tr(u"+ Добавить трек"_q);
+			const auto add = QRect(
+				removeLeft,
+				listen.y(),
+				QFontMetrics(font).horizontalAdvance(label) + Px(32),
+				Px(38));
+			removeLeft = add.right() + Px(10);
+			if (p) {
+				p->setPen(Qt::NoPen);
+				p->setBrush(QColor(0, 0, 0, hovered(add) ? 0x70 : 0x50));
+				p->drawRoundedRect(QRectF(add), Px(8), Px(8));
+				p->setPen(Qt::white);
+				p->setFont(font);
+				p->drawText(add, Qt::AlignCenter, label);
+			}
+			addHit(p, add, [=] {
+				if (addToPlaylist) {
+					addToPlaylist(*_data.opened);
+				}
+			});
+		}
 		if (playlist.imported) {
 			// An added playlist can be taken away, as in TG Check.
-			const auto remove = QRect(shuffle.right() + Px(10), listen.y(), Px(110), Px(38));
+			const auto remove = QRect(removeLeft, listen.y(), Px(110), Px(38));
 			if (p) {
 				p->setPen(Qt::NoPen);
 				p->setBrush(QColor(0, 0, 0, hovered(remove) ? 0x70 : 0x50));
@@ -4796,6 +4837,9 @@ private:
 
 class MusicPage final : public Ui::RpWidget {
 public:
+	[[nodiscard]] uint64 sessionUserId() const {
+		return _session->userId().bare;
+	}
 	MusicPage(QWidget *parent, not_null<SessionController*> controller)
 	: RpWidget(parent)
 	, _controller(controller)
@@ -4841,6 +4885,9 @@ public:
 		_home->removeTrack = [=](Track track) {
 			removeFromOpened(track);
 		};
+		_home->addToPlaylist = [=](Playlist playlist) {
+			showAddTrackBox(std::move(playlist));
+		};
 		_home->closePlaylist = [=] {
 			switchSection(-1, [&] {
 				updateHome([](MusicHome::Data &data) {
@@ -4876,7 +4923,14 @@ public:
 		setupPlayer();
 		setupFavorites();
 		requestChatsMusic();
-		requestPlaylists();
+		if (Shelves().playlistsKnown) {
+			// Picked while another account was shown: kept as they are,
+			// new songs listened pick them again.
+			loadPickedPlaylists();
+		} else {
+			Shelves().playlistsKnown = true;
+			requestPlaylists();
+		}
 		requestForYou();
 		rebuildMixes();
 		_side->setHistory(_history);
@@ -5429,11 +5483,22 @@ private:
 	// The chart under the playlists: the top songs of the moment (Deezer),
 	// each found in Telegram when played, as the other songs.
 	void loadChart() {
+		auto &shelves = Shelves();
+		if (!shelves.chart.empty()) {
+			updateHome([&](MusicHome::Data &data) {
+				data.chart = shelves.chart;
+			});
+			if (crl::now() - shelves.chartLoaded < 3600 * crl::time(1000)) {
+				return;
+			}
+		}
 		MusicCovers::Deezer(u"chart/0/tracks"_q, { { u"limit"_q, u"20"_q } }, crl::guard(this, [=](QJsonObject root) {
 			auto tracks = TracksFromDeezer(root);
 			if (tracks.empty()) {
 				return;
 			}
+			Shelves().chart = tracks;
+			Shelves().chartLoaded = crl::now();
 			updateHome([&](MusicHome::Data &data) {
 				data.chart = std::move(tracks);
 			});
@@ -5670,6 +5735,11 @@ private:
 			}
 			_castTimer.cancel();
 			const auto state = player->getState(Type::Song);
+			// The loading mark goes once the song plays, from the page of
+			// the session that plays it too: the chats shown may be of
+			// another account (a cast to it), whose side player alone kept
+			// the mark here, and the remote, forever.
+			CheckPendingPlays(state);
 			const auto active = state.id
 				&& !Media::Player::IsStoppedOrStopping(state.state);
 			auto now = MusicSide::Now();
@@ -7815,6 +7885,153 @@ private:
 		}));
 	}
 
+	// Songs put into the user's own playlist: the name (the first song
+	// found in Deezer), a link to a song, an album or a playlist, or a list.
+	void appendToPlaylist(const Playlist &target, std::vector<Track> songs) {
+		const auto i = ranges::find_if(_imported, [&](const Playlist &p) {
+			return (p.link == target.link) && (p.title == target.title);
+		});
+		if (i == end(_imported) || songs.empty()) {
+			return;
+		}
+		loadRemoved();
+		auto &removed = _removed[PlaylistKey(*i)];
+		auto added = 0;
+		auto last = QString();
+		for (auto &song : songs) {
+			const auto key = TrackKey(song);
+			removed.remove(key);
+			const auto known = ranges::any_of(i->tracks, [&](const Track &t) {
+				return TrackKey(t) == key;
+			});
+			if (known) {
+				continue;
+			}
+			last = song.performer.isEmpty()
+				? song.title
+				: (song.performer + u" — "_q + song.title);
+			i->tracks.push_back(std::move(song));
+			++added;
+		}
+		saveRemoved();
+		if (!added) {
+			_controller->showToast(Window::Tr(u"Эти песни уже есть в плейлисте"_q));
+			return;
+		}
+		const auto source = i->subtitle.section(u" · "_q, 0, 0);
+		i->subtitle = (i->subtitle.contains(u" · "_q) ? (source + u" · "_q) : QString())
+			+ SongsCount(int(i->tracks.size()));
+		saveImported();
+		publishMixes();
+		const auto updated = *i;
+		updateHome([&](MusicHome::Data &data) {
+			if (data.opened
+				&& data.opened->link == updated.link
+				&& data.opened->title == updated.title) {
+				data.opened = updated;
+			}
+		});
+		_controller->showToast((added == 1)
+			? Window::Tr(u"Добавлено: %1"_q).arg(last)
+			: Window::Tr(u"Добавлено песен: %1"_q).arg(added));
+	}
+
+	void showAddTrackBox(Playlist target) {
+		const auto copied = QGuiApplication::clipboard()->text().trimmed();
+		const auto initial = MusicImport::IsMusicLink(copied) ? copied : QString();
+		const auto weak = QPointer<MusicPage>(this);
+		_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(Window::Tr(u"Добавить трек"_q)));
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(Window::Tr(u"Название песни («Исполнитель — Название») или ссылка на трек Spotify, Яндекс Музыки, Deezer или YouTube."_q)),
+				st::boxLabel));
+			const auto field = box->addRow(object_ptr<Ui::InputField>(
+				box,
+				st::newGroupDescription,
+				Ui::InputField::Mode::MultiLine,
+				rpl::single(Window::Tr(u"Название или ссылка"_q)),
+				initial));
+			const auto status = box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				QString(),
+				st::boxLabel));
+			const auto busy = std::make_shared<bool>(false);
+			const auto weakBox = QPointer<Ui::GenericBox>(box.get());
+			const auto failed = crl::guard(box, [=](QString error) {
+				*busy = false;
+				status->setTextColorOverride(st::attentionButtonFg->c);
+				status->setText(error);
+			});
+			const auto finish = [=](std::vector<Track> songs) {
+				if (const auto strong = weak.data()) {
+					strong->appendToPlaylist(target, std::move(songs));
+				}
+				if (const auto strong = weakBox.data()) {
+					strong->closeBox();
+				}
+			};
+			const auto submit = [=] {
+				if (*busy) {
+					return;
+				}
+				const auto text = field->getLastText().trimmed();
+				if (text.isEmpty()) {
+					failed(Window::Tr(u"Введите название песни или вставьте ссылку."_q));
+					return;
+				}
+				*busy = true;
+				status->setTextColorOverride(st::windowSubTextFg->c);
+				status->setText(Window::Tr(u"Ищем песню…"_q));
+				const auto isLink = text.contains(u"://"_q)
+					|| MusicImport::IsMusicLink(text);
+				if (!isLink && !text.contains('\n')) {
+					// One name: the song as Deezer knows it (the cover,
+					// the length), else just the name as written.
+					MusicCovers::Deezer(u"search"_q, { { u"q"_q, text }, { u"limit"_q, u"1"_q } }, crl::guard(box, [=](QJsonObject root) {
+						auto found = TracksFromDeezer(root);
+						if (found.empty()) {
+							auto parsed = std::vector<Track>();
+							const auto parts = text.split(QRegularExpression(u"\\s+[-–—]\\s+"_q));
+							auto track = Track();
+							if (parts.size() >= 2) {
+								track.performer = parts[0].trimmed();
+								track.title = parts.mid(1).join(u" - "_q).trimmed();
+							} else {
+								track.title = text;
+							}
+							parsed.push_back(track);
+							finish(std::move(parsed));
+						} else {
+							found.resize(1);
+							finish(std::move(found));
+						}
+					}));
+					return;
+				}
+				MusicImport::Import(text, [=](MusicImport::Result result) {
+					auto songs = std::vector<Track>();
+					for (const auto &song : result.songs) {
+						auto track = Track();
+						track.title = song.title;
+						track.performer = song.performer;
+						track.coverUrl = song.cover.isEmpty() ? result.cover : song.cover;
+						track.duration = song.duration;
+						songs.push_back(track);
+					}
+					finish(std::move(songs));
+				}, failed);
+			};
+			field->submits(
+			) | rpl::on_next([=](Qt::KeyboardModifiers) {
+				submit();
+			}, field->lifetime());
+			box->setFocusCallback([=] { field->setFocusFast(); });
+			box->addButton(rpl::single(Window::Tr(u"Добавить"_q)), submit);
+			box->addButton(rpl::single(Window::Tr(u"Отмена"_q)), [=] { box->closeBox(); });
+		}));
+	}
+
 	void loadHistory() {
 		auto file = QFile(HistoryFile());
 		if (!file.open(QIODevice::ReadOnly)) {
@@ -8038,9 +8255,13 @@ public:
 			}
 		});
 		Lyrics::Updates() | rpl::on_next([=] { update(); }, lifetime());
+		LOG(("TG Check side: made for account %1").arg(_session->userId().bare));
 		setupPlayer();
 		hide();
 	}
+	std::optional<bool> _loggedShown;
+	std::optional<bool> _loggedPlayer;
+public:
 
 	[[nodiscard]] int targetWidth() const {
 		return strip() ? Px(62) : fullWidth();
@@ -8051,6 +8272,17 @@ public:
 
 	void refreshVisibility() {
 		const auto shown = _active && !MusicPageShown(_controller);
+		if (shown != _loggedShown) {
+			_loggedShown = shown;
+			LOG(("TG Check side: %1, active %2, page shown %3, hidden %4, size %5x%6, account %7"
+				).arg(shown ? u"to show"_q : u"to hide"_q
+				).arg(_active ? 1 : 0
+				).arg(MusicPageShown(_controller) ? 1 : 0
+				).arg(isHidden() ? 1 : 0
+				).arg(width()
+				).arg(height()
+				).arg(_session->userId().bare));
+		}
 		if (shown) {
 			_hideTimer.cancel();
 			if (isHidden()) {
@@ -8447,6 +8679,10 @@ private:
 	void applyVisibility() {
 		const auto shown = _active && !MusicPageShown(_controller);
 		if (!shown && !isHidden()) {
+			LOG(("TG Check side: hidden, active %1, page shown %2, cast mode %3"
+				).arg(_active ? 1 : 0
+				).arg(MusicPageShown(_controller) ? 1 : 0
+				).arg(int(Cast::CurrentMode(_session))));
 			hide();
 			// The next time the songs from the chats come in another order.
 			_chatsSource = 0;
@@ -10190,6 +10426,13 @@ private:
 			const auto state = player->getState(Type::Song);
 			CheckPendingPlays(state);
 			_active = state.id && !Media::Player::IsStoppedOrStopping(state.state);
+			if (_active != _loggedPlayer) {
+				_loggedPlayer = _active;
+				LOG(("TG Check side: player of the app %1 (state %2), account %3"
+					).arg(_active ? u"plays"_q : u"stopped"_q
+					).arg(int(state.state)
+					).arg(_session->userId().bare));
+			}
 			_id = _active ? state.id.contextId() : FullMsgId();
 			_document = _active ? state.id.audio() : nullptr;
 			_playing = _active && Media::Player::ShowPauseIcon(state.state);
@@ -10236,6 +10479,9 @@ private:
 				const auto remote = Cast::Remote(_session);
 				if (!remote.valid()) {
 					// Nothing plays on the device this one controls.
+					if (_active) {
+						LOG(("TG Check side: a remote with nothing playing, the player is hidden"));
+					}
 					_active = false;
 				} else {
 					_remote = true;
@@ -10672,10 +10918,14 @@ bool MusicOutsideLiked(not_null<SessionController*> controller) {
 
 void EnsureMusicSidePanel(not_null<SessionController*> controller) {
 	// The rail is made before the main widget exists: wait for it,
-	// asking for it earlier crashed the app on start.
+	// asking for it earlier crashed the app on start. On a switch of the
+	// account the rail of the new account is made while the window still
+	// holds the main widget of the old one: the player went there and
+	// died with it, the chats of the new account had none.
 	const auto window = controller->widget();
-	if (!window->sessionContent()) {
-		base::call_delayed(300, window, [=] {
+	const auto main = window->sessionContent();
+	if (!main || main->controller() != controller) {
+		base::call_delayed(300, controller, [=] {
 			EnsureMusicSidePanel(controller);
 		});
 		return;
@@ -10775,6 +11025,22 @@ namespace {
 			return static_cast<MusicPage*>(page);
 		}
 	}
+	// The account linked to the remote is not the one shown (switched
+	// during the cast): its window is of the other account now, the
+	// commands of the remote went nowhere and nothing could be started.
+	// The music is of the app: the page of the account shown plays it.
+	const auto shown = [&]() -> SessionController* {
+		const auto window = Core::App().activePrimaryWindow();
+		const auto controller = window ? window->sessionController() : nullptr;
+		return (controller && controller->widget()->sessionContent())
+			? controller
+			: nullptr;
+	}();
+	if (session->windows().empty() && shown) {
+		if (const auto page = FindPage(shown)) {
+			return static_cast<MusicPage*>(page);
+		}
+	}
 	if (!create) {
 		return nullptr;
 	}
@@ -10785,6 +11051,13 @@ namespace {
 		const auto page = Ui::CreateChild<MusicPage>(
 			controller->content().get(),
 			controller.get());
+		page->hide();
+		return page;
+	}
+	if (shown) {
+		const auto page = Ui::CreateChild<MusicPage>(
+			shown->content().get(),
+			shown);
 		page->hide();
 		return page;
 	}
@@ -10884,6 +11157,10 @@ void MusicCastPlay(
 		}
 		tracks.push_back(std::move(*track));
 	}
+	LOG(("TG Check side: cast play on the page of account %1 (cast account %2, windows %3)"
+		).arg(page->sessionUserId()
+		).arg(session->userId().bare
+		).arg(session->windows().size()));
 	page->castPlay(std::move(tracks), index, position, play);
 }
 

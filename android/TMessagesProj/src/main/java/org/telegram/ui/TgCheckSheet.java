@@ -7,6 +7,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,7 +39,14 @@ public class TgCheckSheet {
         final Context context = fragment.getParentActivity();
         if (context == null) return;
         final Theme.ResourcesProvider resources = fragment.getResourceProvider();
-        final BottomSheet sheet = new BottomSheet(context, false, resources);
+        // the list scrolls when it is taller than the screen (small screens, a navigation bar); pulling down closes the sheet only from the top
+        final ScrollView scroll = new ScrollView(context);
+        final BottomSheet sheet = new BottomSheet(context, false, resources) {
+            @Override
+            protected boolean canDismissWithSwipe() {
+                return scroll.getScrollY() <= 0;
+            }
+        };
         sheet.fixNavigationBar();
         sheet.setTitle("TGMusic", true);
 
@@ -109,7 +117,10 @@ public class TgCheckSheet {
             list.addView(accessCell);
         }
 
-        sheet.setCustomView(list);
+        list.setPadding(0, 0, 0, AndroidUtilities.dp(8));
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(list, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        sheet.setCustomView(scroll);
         fragment.showDialog(sheet);
     }
 

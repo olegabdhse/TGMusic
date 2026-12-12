@@ -1237,6 +1237,7 @@ void Manager::socketStart() {
 	_socket = std::make_unique<CastSocket>(QJsonObject{
 		{ u"op"_q, u"hello"_q },
 		{ u"code"_q, VpnDeviceCode() },
+		{ u"accounts"_q, VpnAccountIds() },
 		{ u"id"_q, Self().id },
 		{ u"after"_q, double(RelayAfter) },
 	}, CastSocket::Callbacks{
@@ -3676,13 +3677,29 @@ void Start(not_null<Main::Session*> session) {
 	}
 }
 
+// The account shown is not always the one linked to the other device (the
+// account was switched during the cast): its players and buttons show and
+// control the link of the app, as the music itself is of the app.
+[[nodiscard]] Manager *FindShown(not_null<Main::Session*> session) {
+	const auto own = Find(session);
+	if (own && own->mode() != Mode::None) {
+		return own;
+	}
+	for (const auto &[key, value] : Managers()) {
+		if (value->mode() != Mode::None) {
+			return value.get();
+		}
+	}
+	return own;
+}
+
 Mode CurrentMode(not_null<Main::Session*> session) {
-	const auto manager = Find(session);
+	const auto manager = FindShown(session);
 	return manager ? manager->mode() : Mode::None;
 }
 
 QString LinkedName(not_null<Main::Session*> session) {
-	const auto manager = Find(session);
+	const auto manager = FindShown(session);
 	return manager ? manager->linkedName() : QString();
 }
 
@@ -3695,13 +3712,13 @@ void OpenSheet(not_null<Main::Session*> session) {
 }
 
 void Disconnect(not_null<Main::Session*> session) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->disconnect();
 	}
 }
 
 RemoteState Remote(not_null<Main::Session*> session) {
-	const auto manager = Find(session);
+	const auto manager = FindShown(session);
 	return manager ? manager->remoteState() : RemoteState();
 }
 
@@ -3724,7 +3741,7 @@ Main::Session *HostSession() {
 }
 
 std::vector<MusicCastSong> HostForYou(not_null<Main::Session*> session) {
-	const auto manager = Find(session);
+	const auto manager = FindShown(session);
 	return manager ? manager->hostForYou() : std::vector<MusicCastSong>();
 }
 
@@ -3736,13 +3753,13 @@ QImage RemoteCover(not_null<Main::Session*> session) {
 }
 
 void RemoteLike(not_null<Main::Session*> session, bool liked) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->like(liked);
 	}
 }
 
 void RemoteVolume(not_null<Main::Session*> session, double value) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->volume(value);
 	}
 }
@@ -3779,25 +3796,25 @@ Beat SyntheticBeat(crl::time now) {
 }
 
 void RemoteTogglePlay(not_null<Main::Session*> session) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->command(manager->remote().playing ? u"pause"_q : u"play"_q);
 	}
 }
 
 void RemoteNext(not_null<Main::Session*> session) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->command(u"next"_q);
 	}
 }
 
 void RemotePrevious(not_null<Main::Session*> session) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		manager->command(u"prev"_q);
 	}
 }
 
 void RemoteSeek(not_null<Main::Session*> session, double progress) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		const auto state = manager->remoteState();
 		if (state.valid() && state.duration > 0) {
 			manager->command(
@@ -3808,7 +3825,7 @@ void RemoteSeek(not_null<Main::Session*> session, double progress) {
 }
 
 void RemoteJump(not_null<Main::Session*> session, int index) {
-	if (const auto manager = Find(session)) {
+	if (const auto manager = FindShown(session)) {
 		const auto state = manager->remoteState();
 		if (index >= 0 && index < int(state.queue.size()) && index != state.index) {
 			manager->command(u"jump"_q, index);
@@ -3820,7 +3837,7 @@ void RemoteLoad(
 		not_null<Main::Session*> session,
 		std::vector<MusicCastSong> queue,
 		int index) {
-	if (const auto manager = Find(session); manager && !queue.empty()) {
+	if (const auto manager = FindShown(session); manager && !queue.empty()) {
 		manager->load(
 			QueueToJson(session, queue),
 			std::clamp(index, 0, int(queue.size()) - 1));

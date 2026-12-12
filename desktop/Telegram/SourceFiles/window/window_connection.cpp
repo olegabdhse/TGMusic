@@ -246,6 +246,8 @@ struct Access {
 	// Telegram with a login key (no access): "expired".
 	QString access;
 	TimeId accessUntil = 0;
+	// The account that pays for this device (0: none, < 0: the device alone).
+	int64 owner = 0;
 };
 
 [[nodiscard]] Access &CurrentAccess() {
@@ -390,6 +392,9 @@ void AskVpnServer(
 	}
 	// v3: the subscription on the devices (no start of the bot to bind).
 	body.insert(u"v"_q, 2);
+	// The cast: the devices of every account signed in here (until signed
+	// out), believed by the server only on a network of their devices.
+	body.insert(u"accounts"_q, VpnAccountIds());
 	for (auto i = extra.begin(); i != extra.end(); ++i) {
 		body.insert(i.key(), i.value());
 	}
@@ -423,6 +428,7 @@ void AskVpnServer(
 
 void RestartTunnelForKey();
 void MaybeWarnAccess();
+void ProveAccounts(const QJsonArray &linked);
 
 void ApplyAccessAnswer(const QJsonObject &answer) {
 	if (answer.isEmpty()) {
@@ -442,6 +448,10 @@ void ApplyAccessAnswer(const QJsonObject &answer) {
 		: answer.value(u"access"_q).toString();
 	access.accessUntil = TimeId(
 		answer.value(u"access_until"_q).toVariant().toLongLong());
+	access.owner = answer.value(u"user"_q).toVariant().toLongLong();
+	if (answer.contains(u"linked"_q)) {
+		ProveAccounts(answer.value(u"linked"_q).toArray());
+	}
 	access.links = QStringList();
 	for (const auto &value : answer.value(u"links"_q).toArray()) {
 		const auto link = value.toString().trimmed();
@@ -1464,14 +1474,48 @@ void WatchForPayment() {
 	base::call_delayed(4000, [=] { (*ask)(); });
 }
 
+// The subscription of this device is paid from another Telegram account
+// than the one signed in here.
+[[nodiscard]] bool OwnedByOther(not_null<Window::Controller*> window) {
+	const auto &access = CurrentAccess();
+	const auto state = AccessState(access);
+	if (access.owner <= 0
+		|| (state != u"paid"_q && state != u"exempt"_q)) {
+		return false;
+	}
+	const auto controller = window->sessionController();
+	return controller
+		&& (access.owner != int64(controller->session().userId().bare));
+}
+
 // The bot: in the app when signed in, else the browser (the phone).
-void OpenBot(const QString &start) {
+void OpenBot(const QString &start, bool confirmed = false) {
 	// v3: the payment is for this device, whoever pays: its code goes too.
 	const auto pay = (start == u"pay"_q);
+	if (pay && !confirmed) {
+		if (const auto window = SignedInWindow(); window && OwnedByOther(window)) {
+			// q_: agreed here to move the device, the bot asks no more.
+			window->uiShow()->showBox(Ui::MakeConfirmBox({
+				.text = Window::Tr(u"Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта."_q)
+					+ u"\n\n"_q
+					+ Window::Tr(u"Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него."_q),
+				.confirmed = [=](Fn<void()> close) {
+					close();
+					OpenBot(start, true);
+				},
+				.confirmText = Window::Tr(u"Продолжить с этого аккаунта"_q),
+				.cancelText = Window::Tr(u"Отмена"_q),
+				.title = Window::Tr(u"VPN и прокси"_q),
+			}));
+			return;
+		}
+	}
 	if (pay) {
 		WatchForPayment();
 	}
-	const auto link = BotLink(pay ? (u"p_"_q + DeviceCode()) : start);
+	const auto link = BotLink(pay
+		? ((confirmed ? u"q_"_q : u"p_"_q) + DeviceCode())
+		: start);
 	if (SignedInWindow()) {
 		UrlClickHandler::Open(link);
 	} else {
@@ -1494,8 +1538,8 @@ void ShowPayBox(
 	show->showBox(Ui::MakeConfirmBox({
 		.text = text,
 		.confirmed = [=](Fn<void()> close) {
-			OpenBot(u"pay"_q);
 			close();
+			OpenBot(u"pay"_q);
 		},
 		.confirmText = Window::Tr(u"Оплатить"_q),
 		.cancelText = Window::Tr(u"Закрыть"_q),
@@ -1668,6 +1712,17 @@ void StartAccessWatch() {
 		if (account.sessionExists()) {
 			Window::Cast::Start(&account.session());
 		}
+		// An account signed in or out: the server learns it at once, the
+		// cast of the devices of a signed out account ends with it (a
+		// closed app keeps what it said last).
+		static auto accounts = QJsonArray();
+		if (const auto now = VpnAccountIds(); now != accounts) {
+			const auto first = accounts.isEmpty() && !now.isEmpty();
+			accounts = now;
+			if (!first) {
+				RefreshAccess();
+			}
+		}
 		if (account.sessionExists()
 			&& account.mtp().dcstate() == MTP::ConnectedState) {
 			BindDevice(&account.session());
@@ -1680,6 +1735,92 @@ void StartAccessWatch() {
 
 QString VpnDeviceCode() {
 	return DeviceCode();
+}
+
+namespace {
+
+// The proof that an account is signed in here: a start of the bot with the
+// code of this device, from that very account (no one else can send it).
+// The server believes the account only if this device also says it is
+// signed in to it. Quiet: the bot answers nothing and takes the start
+// away, its chat goes to the archive. Once per account and device.
+constexpr auto kProofRetry = crl::time(30 * 60 * 1000);
+
+void ProveAccount(not_null<Main::Session*> session) {
+	const auto &access = CurrentAccess();
+	const auto username = access.bot.isEmpty()
+		? u"TgMusic_off_bot"_q
+		: access.bot;
+	const auto weak = base::make_weak(session);
+	session->api().request(MTPcontacts_ResolveUsername(
+		MTP_flags(0),
+		MTP_string(username),
+		MTP_string()
+	)).done([=](const MTPcontacts_ResolvedPeer &result) {
+		const auto session = weak.get();
+		if (!session) {
+			return;
+		}
+		session->data().processUsers(result.data().vusers());
+		session->data().processChats(result.data().vchats());
+		const auto peer = session->data().peerLoaded(
+			peerFromMTP(result.data().vpeer()));
+		const auto bot = peer ? peer->asUser() : nullptr;
+		if (!bot) {
+			return;
+		}
+		const auto botId = bot->id;
+		session->api().request(MTPmessages_StartBot(
+			bot->inputUser(),
+			MTP_inputPeerEmpty(),
+			MTP_long(base::RandomValue<uint64>()),
+			MTP_string(u"l_"_q + DeviceCode())
+		)).done([=](const MTPUpdates &updates) {
+			if (const auto session = weak.get()) {
+				session->api().applyUpdates(updates);
+			}
+			ArchiveBotChat(weak, botId, 0);
+			base::call_delayed(5000, [] { RefreshAccess(); });
+		}).fail([=](const MTP::Error &error) {
+			LOG(("TG Check vpn: account not shown, %1").arg(error.type()));
+		}).send();
+	}).send();
+}
+
+void ProveAccounts(const QJsonArray &linked) {
+	static auto asked = base::flat_map<uint64, crl::time>();
+	auto known = base::flat_set<uint64>();
+	for (const auto &value : linked) {
+		known.emplace(uint64(value.toVariant().toLongLong()));
+	}
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		const auto session = &account->session();
+		const auto id = session->userId().bare;
+		if (known.contains(id)) {
+			continue;
+		}
+		auto &at = asked[id];
+		if (at && crl::now() - at < kProofRetry) {
+			continue;
+		}
+		at = crl::now();
+		ProveAccount(session);
+	}
+}
+
+} // namespace
+
+QJsonArray VpnAccountIds() {
+	auto result = QJsonArray();
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		if (account->sessionExists()) {
+			result.push_back(double(account->session().userId().bare));
+		}
+	}
+	return result;
 }
 
 bool VpnIsAccessBot(const QString &username) {

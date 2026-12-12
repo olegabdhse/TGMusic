@@ -86,10 +86,16 @@ public:
 		controller->lifetime().add([] {
 			Saved() = nullptr;
 		});
+		// Another account: the new chats were placed while the drawer still
+		// pushed them aside, they take the place again once it is gone.
+		const auto window = controller->widget();
 		controller->lifetime().add(crl::guard(this, [=] {
 			PushWidth() = 0;
 			DrawerShown() = false;
 			delete this;
+			crl::on_main(window.get(), [=] {
+				window->updateControlsGeometry();
+			});
 		}));
 		// Escape closes, as in the TG Check app.
 		base::install_event_filter(this, parent->window(), [=](

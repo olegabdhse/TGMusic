@@ -119,6 +119,9 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     private ArrayList<MusicHub.Track> foundHistory = new ArrayList<>(), foundBots = new ArrayList<>(), foundTelegram = new ArrayList<>();
     private boolean searching;
     private String pageTitle, pageSubtitle;
+    // The top of an opened list (back, title, buttons) stays above the songs, not scrolled away with them.
+    private PageTop pinnedTop;
+    private boolean pinToggled;
     private ArrayList<MusicHub.Track> pageTracks;
     private MusicHub.Playlist pagePlaylist;
 
@@ -236,6 +239,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         player = new MiniPlayer(context);
         header.addView(player, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, SIDE, 0, SIDE, 8));
 
+        pinnedTop = new PageTop(context);
+        pinnedTop.setVisibility(View.GONE);
+        header.addView(pinnedTop, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 60));
+
         listView = new RecyclerListView(context);
         listView.setClipToPadding(false);
         listView.setVerticalScrollBarEnabled(false);
@@ -272,7 +279,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         header.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (bottom - top != oldBottom - oldTop) {
                 final int delta = (bottom - top) - (oldBottom - oldTop);
-                final boolean slide = oldBottom - oldTop > 0;
+                final boolean slide = oldBottom - oldTop > 0 && !pinToggled;
+                pinToggled = false;
                 header.post(() -> { // not during layout: the new margin would be lost
                     applyPaddings();
                     if (slide) slideList(-delta);
@@ -780,6 +788,62 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         }, 200);
     }
 
+    private void showAddSongDialog(MusicHub.Playlist playlist) {
+        final Context context = getContext();
+        if (context == null) return;
+        final ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        final ClipData clip = clipboard != null ? clipboard.getPrimaryClip() : null;
+        final CharSequence copied = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+        final String start = copied != null && MusicImport.isMusicLink(copied.toString()) ? copied.toString().trim() : "";
+        final EditTextBoldCursor input = new EditTextBoldCursor(context);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        input.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
+        input.setHintTextColor(getThemedColor(Theme.key_dialogTextHint));
+        input.setHint(TgLang.tr("Название или ссылка"));
+        input.setMaxLines(6);
+        input.setText(start);
+        input.setCursorColor(getThemedColor(Theme.key_dialogTextBlack));
+        input.setCursorSize(dp(20));
+        input.setCursorWidth(1.5f);
+        input.setBackground(null);
+        final FrameLayout box = new FrameLayout(context);
+        box.setPadding(dp(24), dp(4), dp(24), dp(8));
+        box.addView(input, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        final AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle(TgLang.tr("Добавить трек"));
+        builder.setMessage(TgLang.tr("Название песни («Исполнитель — Название») или ссылка на трек Spotify, Яндекс Музыки, Deezer или YouTube."));
+        builder.setView(box);
+        builder.setPositiveButton(TgLang.tr("Добавить"), (dialog, which) -> {
+            Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr("Ищем песню…"), Toast.LENGTH_SHORT).show();
+            hub.addToPlaylist(playlist, input.getText().toString(), (added, last, error) -> {
+                if (error != null) {
+                    if (getContext() != null) {
+                        showDialog(new AlertDialog.Builder(getContext())
+                                .setTitle(TgLang.tr("Не получилось"))
+                                .setMessage(error)
+                                .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                                .create());
+                    }
+                    return;
+                }
+                Toast.makeText(ApplicationLoader.applicationContext, added == 0
+                        ? TgLang.tr("Эти песни уже есть в плейлисте")
+                        : added == 1 ? TgLang.tr("Добавлено: %1", last) : TgLang.tr("Добавлено песен: %1", String.valueOf(added)), Toast.LENGTH_SHORT).show();
+                if (added > 0 && fragmentView != null && pagePlaylist == playlist) {
+                    pageSubtitle = playlist.caption + " · " + MusicHub.songsText(playlist.tracks.size());
+                    rebuild();
+                }
+            });
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(builder.create());
+        AndroidUtilities.runOnUIThread(() -> {
+            input.requestFocus();
+            AndroidUtilities.showKeyboard(input);
+        }, 200);
+    }
+
     private void runImport(String text) {
         Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr("Добавляю плейлист…"), Toast.LENGTH_SHORT).show();
         hub.importPlaylist(text, (playlist, error) -> {
@@ -829,6 +893,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
     private void rebuild() {
         if (adapter == null) return;
+        final boolean pinned = query.length() == 0 && pageTracks != null;
+        if ((pinnedTop.getVisibility() == View.VISIBLE) != pinned) {
+            pinToggled = true;
+            pinnedTop.setVisibility(pinned ? View.VISIBLE : View.GONE);
+        }
         final ArrayList<Item> before = new ArrayList<>(items);
         final int waitingBefore = countWaiting(before);
         items.clear();
@@ -841,10 +910,13 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 add(TYPE_TEXT, query.length() < 2 ? TgLang.tr("Введите хотя бы две буквы") : TgLang.tr("Ничего не нашлось"));
             }
         } else if (pageTracks != null) {
-            final Item top = add(TYPE_PAGE_TOP, pageTitle);
+            final Item top = new Item();
+            top.type = TYPE_PAGE_TOP;
+            top.text = pageTitle;
             top.subtitle = pageSubtitle;
             top.list = pageTracks;
             top.playlist = pagePlaylist;
+            pinnedTop.bind(top);
             for (MusicHub.Track t : pageTracks) {
                 final Item row = add(TYPE_ROW, null);
                 row.track = t;
@@ -1596,6 +1668,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             next.setAlpha(1f);
             final MediaController controller = MediaController.getInstance();
             final MessageObject playing = controller.getPlayingMessageObject();
+            final MusicHub.Track chosen = hub.tapped;
+            if (chosen != null) {
+                showChosen(chosen);
+                return;
+            }
+            shownChosen = null;
             if (playing == null || !playing.isMusic()) {
                 shown = null;
                 disappear();
@@ -1615,6 +1693,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             // the cover is set again when one is found for the song a moment after it started
             final String known = hub.coverOf(playing);
             if (!same || !android.text.TextUtils.equals(known, shownCover)) {
+                // another song: the cover of the one before does not stay while the new one loads (or never loads)
+                if (!same) cover.setImageDrawable(null);
                 shownCover = known;
                 if (known != null) {
                     cover.setImage(ImageLocation.getForPath(known), null, null, null, null, 0, 1, playing);
@@ -1635,6 +1715,32 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             heart.setFilled(favorite);
             heart.setColor(favorite ? 0xFFE5484D : getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
             updateProgress();
+        }
+
+        private MusicHub.Track shownChosen;
+
+        // The song just chosen, before its file is found: shown at once with the loading mark, the one before goes.
+        private void showChosen(MusicHub.Track chosen) {
+            closedKey = null;
+            appear();
+            starting.setStarting(true, isAttachedToWindow());
+            if (shownChosen == chosen) return;
+            final boolean first = shownChosen == null;
+            shownChosen = chosen;
+            shown = null; // the song, once it starts, is put in as a new one
+            shownCover = null;
+            if (first) flyTappedCover(coverBox, this);
+            cover.setImageDrawable(null);
+            setCover(cover, chosen);
+            title.setText(chosen.title);
+            artist.setText(chosen.artist);
+            duration.setText(chosen.duration > 0 ? AndroidUtilities.formatShortDuration(chosen.duration) : "");
+            position.setText(AndroidUtilities.formatShortDuration(0));
+            line.setProgress(0);
+            playDrawable.setPause(true);
+            final boolean favorite = chosen.message != null && hub.isFavorite(chosen.message);
+            heart.setFilled(favorite);
+            heart.setColor(favorite ? 0xFFE5484D : getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
         }
 
         void updateProgress() {
@@ -1727,7 +1833,9 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 bound = key;
                 title.setText(value.title);
                 subtitle.setText(value.artist);
-                if (!near && coverShown != null) {
+                if (coverShown != null) {
+                    // another song in the tile: the old picture goes (its melt above shows the change), so a cover that
+                    // loads slowly or never does not leave the old song's one on it
                     coverShown = null;
                     cover.setImageDrawable(null);
                 }
@@ -2073,7 +2181,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     }
 
     private class PageTop extends FrameLayout {
-        private final TextView back, title, subtitle, listen, remove;
+        private final TextView back, title, subtitle, listen, remove, addSong;
 
         PageTop(Context context) {
             super(context);
@@ -2085,7 +2193,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             addView(back, LayoutHelper.createFrame(44, 56, Gravity.LEFT | Gravity.CENTER_VERTICAL, 4, 0, 0, 0));
             final LinearLayout texts = new LinearLayout(context);
             texts.setOrientation(LinearLayout.VERTICAL);
-            addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 50, 0, 144, 0));
+            addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 50, 0, 180, 0));
             title = new TextView(context);
             title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
             title.setTypeface(AndroidUtilities.bold());
@@ -2109,6 +2217,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             remove.setGravity(Gravity.CENTER);
             remove.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
             addView(remove, LayoutHelper.createFrame(36, 44, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, SIDE + 88 + 2, 0));
+            addSong = new TextView(context);
+            addSong.setText("+");
+            addSong.setGravity(Gravity.CENTER);
+            addSong.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 24);
+            addView(addSong, LayoutHelper.createFrame(36, 44, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, SIDE + 88 + 2 + 36, 0));
         }
 
         void bind(Item item) {
@@ -2133,6 +2246,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 hub.removePlaylist(playlist);
                 closePage();
             } : null);
+            // the user's own playlist takes more songs; the mixes and the chats do not
+            addSong.setVisibility(canRemove ? VISIBLE : GONE);
+            addSong.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText));
+            addSong.setOnClickListener(canRemove ? v -> showAddSongDialog(playlist) : null);
         }
 
         @Override

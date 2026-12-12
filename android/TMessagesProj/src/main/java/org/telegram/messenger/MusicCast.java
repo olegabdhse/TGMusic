@@ -1258,7 +1258,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             }
             if (!head.toString().startsWith("HTTP/1.1 101")) throw new java.io.IOException("upgrade: " + head.toString().split("\r\n")[0]);
             synchronized (socketWriteLock) {
-                writeFrame(out, 1, new JSONObject().put("op", "hello").put("code", TgVpnAccess.deviceCode()).put("id", deviceId)
+                writeFrame(out, 1, new JSONObject().put("op", "hello").put("code", TgVpnAccess.deviceCode()).put("id", deviceId).put("accounts", TgVpnAccess.accountIds())
                         .put("after", place[0]).toString().getBytes("UTF-8"));
             }
             socket.setSoTimeout(45_000); // the server says something every 20 s
@@ -2378,6 +2378,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         hostForYou = null;
         hostForYouTarget = null;
         MusicHub.getInstance(linkAccountOr()).forYouHeld = false;
+        MusicHub.releaseForYouAll();
         AndroidUtilities.cancelRunOnUIThread(forYouSoon);
         sentForYouKey = null;
         recordedKey = null;
@@ -2590,6 +2591,13 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     }
 
     private boolean pausedStart;
+
+    /** A song chosen on this device: the paused start a cast asked for (its song was there already, so it never
+     * started and the mark stayed) is not of this one; it paused the next song the user chose here. */
+    public void choseHere() {
+        if (pausedStart) journal("paused start dropped: a song chosen here");
+        pausedStart = false;
+    }
 
     /** "Нет", the notification swiped away, or no answer for a minute. */
     public void declineIncoming() {

@@ -239,6 +239,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         heard.addAll(history);
         readTracks("forYou", forYou);
         readPlaylists("playlists", playlists);
+        joinSharedPlaylists();
         readPlaylists("chatMixes", chatMixes);
         readFavorites();
         healCovers();
@@ -1162,9 +1163,13 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     }
 
     private void readPlaylists(String name, ArrayList<Playlist> out) {
+        readPlaylistsFrom(prefs, name, out);
+    }
+
+    private static void readPlaylistsFrom(SharedPreferences from, String name, ArrayList<Playlist> out) {
         out.clear();
         try {
-            final JSONArray array = new JSONArray(prefs.getString(name, "[]"));
+            final JSONArray array = new JSONArray(from.getString(name, "[]"));
             for (int i = 0; i < array.length(); i++) {
                 final JSONObject o = array.getJSONObject(i);
                 final Playlist p = new Playlist();
@@ -1186,10 +1191,71 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     }
 
     private void writePlaylists() {
-        writePlaylists("playlists", playlists);
+        // The user's own playlists are of the app, as on the computer: the same on every account, the switch does
+        // not change them. The mixes stay of the account (built from its songs).
+        final ArrayList<Playlist> own = new ArrayList<>(), imported = new ArrayList<>();
+        for (Playlist p : playlists) (KIND_IMPORTED.equals(p.kind) ? imported : own).add(p);
+        writePlaylists("playlists", own);
+        writeShared(imported);
+        for (int i = 0; i < instances.size(); i++) {
+            final MusicHub other = instances.valueAt(i);
+            if (other != this) other.takeShared(imported);
+        }
+    }
+
+    private static SharedPreferences sharedPrefs() {
+        return ApplicationLoader.applicationContext.getSharedPreferences("tgcheck_music_shared", Context.MODE_PRIVATE);
+    }
+
+    private void writeShared(ArrayList<Playlist> imported) {
+        final JSONArray array = playlistsJson(imported);
+        if (array != null) sharedPrefs().edit().putString("imported", array.toString()).apply();
+    }
+
+    // This account's own playlists from before they were shared join the shared ones once; then the shared are shown.
+    private void joinSharedPlaylists() {
+        final ArrayList<Playlist> shared = new ArrayList<>();
+        readPlaylistsFrom(sharedPrefs(), "imported", shared);
+        final boolean joined = prefs.getBoolean("importedShared", false);
+        if (!joined) {
+            for (Playlist p : playlists) {
+                if (!KIND_IMPORTED.equals(p.kind)) continue;
+                boolean known = false;
+                for (Playlist s : shared) {
+                    if (samePlaylist(s, p)) { known = true; break; }
+                }
+                if (!known) shared.add(p);
+            }
+            final JSONArray array = playlistsJson(shared);
+            if (array != null) sharedPrefs().edit().putString("imported", array.toString()).apply();
+            prefs.edit().putBoolean("importedShared", true).apply();
+        }
+        for (int i = playlists.size() - 1; i >= 0; i--) {
+            if (KIND_IMPORTED.equals(playlists.get(i).kind)) playlists.remove(i);
+        }
+        playlists.addAll(shared);
+    }
+
+    private static boolean samePlaylist(Playlist a, Playlist b) {
+        return a.link != null ? a.link.equals(b.link) && android.text.TextUtils.equals(a.title, b.title)
+                : b.link == null && android.text.TextUtils.equals(a.title, b.title);
+    }
+
+    // Another account changed the shared playlists: shown here too.
+    private void takeShared(ArrayList<Playlist> imported) {
+        for (int i = playlists.size() - 1; i >= 0; i--) {
+            if (KIND_IMPORTED.equals(playlists.get(i).kind)) playlists.remove(i);
+        }
+        playlists.addAll(imported);
+        changed();
     }
 
     private void writePlaylists(String name, ArrayList<Playlist> list) {
+        final JSONArray array = playlistsJson(list);
+        if (array != null) prefs.edit().putString(name, array.toString()).apply();
+    }
+
+    private static JSONArray playlistsJson(ArrayList<Playlist> list) {
         try {
             final JSONArray array = new JSONArray();
             for (Playlist p : list) {
@@ -1203,9 +1269,10 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 o.put("tracks", tracksToJson(p.tracks));
                 array.put(o);
             }
-            prefs.edit().putString(name, array.toString()).apply();
+            return array;
         } catch (Exception e) {
             FileLog.e(e);
+            return null;
         }
     }
 
@@ -1271,6 +1338,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         while (history.size() > HISTORY_MAX) history.remove(history.size() - 1);
         if (!heard.contains(entry)) heard.add(0, entry);
         writeHistory();
+        // as on the computer: new songs heard, "For you" follows them at once (its tiles are replaced quietly)
+        AndroidUtilities.runOnUIThread(this::buildForYou);
     }
 
     private boolean wasPlayed(Track track) {
@@ -1989,6 +2058,20 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     /** Cast v1.6: while this device is a host, "For you" is the remote's; ours is not gathered meanwhile. */
     public boolean forYouHeld;
+    /** A song chosen whose file is still being found: the player shows it already. */
+    public Track tapped;
+
+    /** The link ended: our own "For you" again, on every account (the link may have been held on another one). */
+    public static void releaseForYouAll() {
+        for (int i = 0; i < instances.size(); i++) {
+            final MusicHub hub = instances.valueAt(i);
+            if (hub != null && hub.forYouHeld) {
+                hub.forYouHeld = false;
+                hub.forYouSeeds = null;
+                AndroidUtilities.runOnUIThread(hub::buildForYou);
+            }
+        }
+    }
 
     /** Loads a picture into the memory cache with the filter it is drawn with; done when it is there, or after 3 s. */
     public void preloadImage(String url, String filter, Object parent, Runnable done) {
@@ -2183,6 +2266,72 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                     changed();
                 }
                 done.run(playlist, error);
+            });
+        });
+    }
+
+    public interface AddDone {
+        void run(int added, String last, String error);
+    }
+
+    // More songs in the user's own playlist: one name (the song as Deezer knows it, else as written), a link to a song,
+    // an album or a playlist, or a list "Artist — Title" by line.
+    public void addToPlaylist(Playlist target, String input, AddDone done) {
+        final String text = input == null ? "" : input.trim();
+        network.execute(() -> {
+            final ArrayList<Track> songs = new ArrayList<>();
+            String failure = null;
+            try {
+                if (text.length() == 0) {
+                    failure = TgLang.tr("Введите название песни или вставьте ссылку.");
+                } else if (text.indexOf('\n') < 0 && !text.contains("://") && !MusicImport.isMusicLink(text)) {
+                    final JSONObject found = deezer("/search?limit=1&q=" + URLEncoder.encode(text, "UTF-8"));
+                    final JSONArray data = found != null ? found.optJSONArray("data") : null;
+                    final JSONObject o = data != null && data.length() > 0 ? data.optJSONObject(0) : null;
+                    final Track t = new Track();
+                    if (o != null && o.optString("title").length() > 0) {
+                        t.title = o.optString("title");
+                        final JSONObject who = o.optJSONObject("artist");
+                        t.artist = who != null ? who.optString("name") : "";
+                        t.duration = o.optInt("duration");
+                        final JSONObject album = o.optJSONObject("album");
+                        t.coverBig = album != null && album.has("cover_big") ? album.optString("cover_big") : null;
+                    } else {
+                        final String[] parts = text.split("\\s+[-–—]\\s+", 2);
+                        t.artist = parts.length == 2 ? parts[0].trim() : "";
+                        t.title = parts.length == 2 ? parts[1].trim() : text;
+                    }
+                    songs.add(t);
+                } else {
+                    songs.addAll(MusicImport.load(text).tracks);
+                }
+            } catch (MusicImport.ImportException e) {
+                failure = e.getMessage();
+            } catch (Exception e) {
+                FileLog.e(e);
+                failure = TgLang.tr("Не удалось добавить песню.");
+            }
+            final String error = failure;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (error != null) {
+                    done.run(0, null, error);
+                    return;
+                }
+                final HashSet<String> known = new HashSet<>();
+                for (Track t : target.tracks) known.add(t.key());
+                int added = 0;
+                String last = null;
+                for (Track t : songs) {
+                    if (!known.add(t.key())) continue;
+                    target.tracks.add(t);
+                    added++;
+                    last = TextUtils.isEmpty(t.artist) ? t.title : t.artist + " — " + t.title;
+                }
+                if (added > 0) {
+                    writePlaylists();
+                    changed();
+                }
+                done.run(added, last, null);
             });
         });
     }
@@ -2615,6 +2764,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             else controller.pauseMessage(playing);
             return;
         }
+        MusicCast.getInstance().choseHere(); // a pause the cast asked for is not of this song
         startQueue(list, track, 0, true, true);
     }
 
@@ -2652,7 +2802,14 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 }
             }
         }
+        // the chosen song is in the player at once (its name, its cover, the loading mark) while its file is found
+        tapped = track;
+        changed();
         resolve(track, true, () -> {
+            if (tapped == track) {
+                tapped = null;
+                if (track.message == null || version != playVersion) changed();
+            }
             if (version != playVersion) return;
             keepShownCover(track, shownCover);
             if (track.message == null) {

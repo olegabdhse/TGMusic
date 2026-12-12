@@ -283,6 +283,8 @@ public class TgVpnAccess {
         editor.putBoolean("unbound", answer.optBoolean("unbound", false)); // unbound by its owner in the bot
         editor.putString("access", isActive(state) ? "" : answer.optString("access", "")); // v3, see accessState()
         editor.putLong("access_until", answer.optLong("access_until", 0));
+        if (answer.has("linked")) proveAccounts(answer.optJSONArray("linked"));
+        editor.putLong("owner", answer.optLong("user", 0)); // the account that pays for this device (0: none, < 0: the device alone)
         if (answer.has("port")) editor.putInt("port", answer.optInt("port"));
         editor.commit();
         saveInfo(answer);
@@ -328,6 +330,7 @@ public class TgVpnAccess {
                 .put("app", "TGMusic Android " + BuildConfig.BUILD_VERSION_STRING)
                 .put("machine", machineId())
                 .put("v", 2) // v3: the subscription on the devices, see the server
+                .put("accounts", accountIds()) // the cast: the devices of these accounts, each shown by a start of the bot
                 .toString().getBytes("UTF-8");
             byte[] sent = body;
             if (extra != null) {
@@ -853,7 +856,118 @@ public class TgVpnAccess {
 
     /** v3: the payment is for this device, whoever pays (its code goes with it). */
     private static String payUrl() {
-        return "https://t.me/" + bot() + "?start=p_" + deviceCode();
+        return payUrl(false);
+    }
+
+    /** q_: the user already agreed here to move the device from the subscription of another account (the bot asks no more). */
+    private static String payUrl(boolean confirmed) {
+        return "https://t.me/" + bot() + "?start=" + (confirmed ? "q_" : "p_") + deviceCode();
+    }
+
+    /** The Telegram account signed in here (0: none): the server groups the cast of devices without a subscription by it. */
+    public static long accountId() {
+        try {
+            final UserConfig config = UserConfig.getInstance(UserConfig.selectedAccount);
+            return config.isClientActivated() ? config.getClientUserId() : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** Every Telegram account signed in here: the cast reaches the devices of them all, until signed out. */
+    public static org.json.JSONArray accountIds() {
+        final org.json.JSONArray result = new org.json.JSONArray();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            try {
+                final UserConfig config = UserConfig.getInstance(a);
+                if (config.isClientActivated() && config.getClientUserId() > 0) result.put(config.getClientUserId());
+            } catch (Exception ignore) {
+            }
+        }
+        return result;
+    }
+
+    // The proof that an account is signed in here: a start of the bot with the code of this device, from that very account
+    // (no one else can send it). The server believes the account only if this device also says it is signed in to it.
+    // Quiet: the bot answers nothing and takes the start away, its chat stays in the archive. Once per account and device.
+    private static final long PROOF_RETRY_MS = 30 * 60_000L;
+    private static final java.util.HashMap<Long, Long> proofAsked = new java.util.HashMap<>();
+
+    private static void proveAccounts(JSONArray linked) {
+        final HashSet<Long> known = new HashSet<>();
+        for (int i = 0; linked != null && i < linked.length(); i++) known.add(linked.optLong(i));
+        AndroidUtilities.runOnUIThread(() -> {
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                final UserConfig config = UserConfig.getInstance(a);
+                if (!config.isClientActivated() || config.getClientUserId() <= 0) continue;
+                final long id = config.getClientUserId();
+                if (known.contains(id)) continue;
+                synchronized (proofAsked) {
+                    final Long asked = proofAsked.get(id);
+                    if (asked != null && System.currentTimeMillis() - asked < PROOF_RETRY_MS) continue;
+                    proofAsked.put(id, System.currentTimeMillis());
+                }
+                proveAccount(a);
+            }
+        });
+    }
+
+    private static void proveAccount(int account) {
+        final TLRPC.TL_contacts_resolveUsername resolve = new TLRPC.TL_contacts_resolveUsername();
+        resolve.username = bot();
+        ConnectionsManager.getInstance(account).sendRequest(resolve, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.TL_contacts_resolvedPeer)) return;
+            final TLRPC.TL_contacts_resolvedPeer resolved = (TLRPC.TL_contacts_resolvedPeer) response;
+            final MessagesController messages = MessagesController.getInstance(account);
+            messages.putUsers(resolved.users, false);
+            TLRPC.User user = null;
+            for (TLRPC.User candidate : resolved.users) {
+                if (resolved.peer != null && candidate.id == resolved.peer.user_id) user = candidate;
+            }
+            if (user == null) return;
+            final long botId = user.id;
+            final TLRPC.TL_messages_startBot start = new TLRPC.TL_messages_startBot();
+            start.bot = messages.getInputUser(user);
+            start.peer = MessagesController.getInputPeer(user);
+            start.random_id = Utilities.random.nextLong();
+            start.start_param = "l_" + deviceCode();
+            ConnectionsManager.getInstance(account).sendRequest(start, (response2, error2) -> {
+                if (response2 instanceof TLRPC.Updates) {
+                    messages.processUpdates((TLRPC.Updates) response2, false);
+                }
+                AndroidUtilities.runOnUIThread(() -> {
+                    archiveBotDialog(account, botId, 0);
+                    pollFor(10_000);
+                });
+            });
+        }));
+    }
+
+    /** The subscription of this device is paid from another Telegram account than the one signed in here. */
+    public static boolean ownedByOther() {
+        if (!enabled() || !paidAccess()) return false;
+        final UserConfig config = UserConfig.getInstance(UserConfig.selectedAccount);
+        if (!config.isClientActivated()) return false;
+        final long owner = prefs().getLong("owner", 0);
+        return owner > 0 && owner != config.getClientUserId();
+    }
+
+    /** Before paying from this account for a device of another account's subscription. */
+    private static void showOwnerWarning(Activity activity) {
+        try {
+            new AlertDialog.Builder(activity)
+                .setTitle(t("VPN и прокси"))
+                .setMessage(t("Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.") + "\n\n"
+                    + t("Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него."))
+                .setPositiveButton(t("Продолжить с этого аккаунта"), (dialog, which) -> {
+                    pollFor(10 * 60_000L);
+                    Browser.openUrl(activity, payUrl(true));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
     }
 
     public static boolean isAccessBot(String username) {
@@ -1012,6 +1126,10 @@ public class TgVpnAccess {
 
     public static void openPayInApp(Context context) {
         if (context == null) return;
+        if (context instanceof Activity && ownedByOther()) {
+            showOwnerWarning((Activity) context);
+            return;
+        }
         pollFor(10 * 60_000L);
         Browser.openUrl(context, payUrl());
     }
@@ -1054,6 +1172,10 @@ public class TgVpnAccess {
     /** The dialog with the payment, signed in. */
     public static void showPayDialog(Activity activity) {
         if (!enabled() || activity == null || activity.isFinishing()) return;
+        if (ownedByOther()) {
+            showOwnerWarning(activity);
+            return;
+        }
         final String state = accessState();
         final String text;
         if ("trial".equals(state)) {

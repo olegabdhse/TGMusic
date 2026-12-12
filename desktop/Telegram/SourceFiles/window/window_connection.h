@@ -6,6 +6,9 @@ never shown.
 */
 #pragma once
 
+class QJsonArray;
+class QJsonObject;
+
 namespace Ui {
 class Show;
 } // namespace Ui
@@ -44,6 +47,8 @@ void ShowVpnPayBox(std::shared_ptr<Ui::Show> show);
 [[nodiscard]] bool VpnIsAccessBot(const QString &username);
 // v3.1: the code of this device (the WebSocket of the cast says it first).
 [[nodiscard]] QString VpnDeviceCode();
+// Every Telegram account signed in here.
+[[nodiscard]] QJsonArray VpnAccountIds();
 void ShowVpnInviteBox(std::shared_ptr<Ui::Show> show);
 void VpnJoinInvite(std::shared_ptr<Ui::Show> show, const QString &token);
 
