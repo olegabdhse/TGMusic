@@ -334,7 +334,7 @@
   "Для оплаты VPN и прокси": "VPN ve proxy ödemesi için",
   "призрак вкл": "hayalet açık",
   "призрак выкл": "hayalet kapalı",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "Bu cihazın aboneliği başka bir Telegram hesabından ödenmiş. Abonelik o hesaptan uzatılabilir.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "Bu cihazın aboneliği başka bir Telegram hesabından ödendi. Aboneliği buradan da uzatabilirsiniz: cihaz onda kalır.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Bu hesapla devam ederseniz cihaz bu hesabın aboneliğine geçer, eski abonelik cihazsız kalır.",
   "Продолжить с этого аккаунта": "Bu hesapla devam et",
   "В подписке уже %1 устройства. Отвяжите одно в боте, чтобы добавить новое.": "Abonelikte zaten %1 cihaz var. Yenisini eklemek için botta birinin bağlantısını kaldırın.",
@@ -372,5 +372,6 @@
   "Ищем песню…": "Şarkı aranıyor…",
   "Эти песни уже есть в плейлисте": "Bu şarkılar zaten çalma listesinde",
   "Добавлено: %1": "Eklendi: %1",
-  "Добавлено песен: %1": "Eklenen şarkı: %1"
+  "Добавлено песен: %1": "Eklenen şarkı: %1",
+  "Продлить ту подписку": "O aboneliği uzat"
 }

@@ -425,7 +425,7 @@
   "Открыть настройки": "Apri impostazioni",
   "Туннель TGMusic": "Tunnel TGMusic",
   "Настроить можно в Настройках → TGMusic.": "Puoi configurarlo in Impostazioni → TGMusic.",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "L'abbonamento di questo dispositivo è pagato da un altro account Telegram. Si può rinnovare da quell'account.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "L'abbonamento di questo dispositivo è pagato da un altro account Telegram. Puoi anche rinnovarlo da qui: il dispositivo ci resta.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Se continui con questo account, il dispositivo passerà al suo abbonamento e quello precedente resterà senza.",
   "Продолжить с этого аккаунта": "Continua con questo account",
   "Подключить": "Collega",
@@ -463,5 +463,6 @@
   "Эти песни уже есть в плейлисте": "Questi brani sono già nella playlist",
   "Добавлено: %1": "Aggiunto: %1",
   "Добавлено песен: %1": "Brani aggiunti: %1",
-  "Не удалось добавить песню.": "Impossibile aggiungere il brano."
+  "Не удалось добавить песню.": "Impossibile aggiungere il brano.",
+  "Продлить ту подписку": "Rinnova quell'abbonamento"
 }

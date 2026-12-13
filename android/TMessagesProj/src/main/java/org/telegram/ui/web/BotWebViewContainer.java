@@ -443,6 +443,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         } catch (Exception e) {
             FileLog.e(e);
         }
+        org.telegram.messenger.TgWebProxy.apply(); // TGMusic: through the tunnel where the sites of mini apps are blocked
         webView = replaceWith == null ? new MyWebView(getContext(), bot, bot ? botUser == null ? 0 : botUser.id : 0) : replaceWith;
         if (!bot) {
             CookieManager cookieManager = CookieManager.getInstance();

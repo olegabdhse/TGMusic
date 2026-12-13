@@ -2074,6 +2074,21 @@ void Application::refreshGlobalProxy() {
 	} else {
 		MTP::WebProxy::Transport::Deactivate();
 	}
+	// TGMusic: mini apps go the same way as Telegram (the tunnel), where
+	// their sites are blocked. A browser takes no proxy password.
+	const auto web = proxy.valid()
+		&& proxy.user.isEmpty()
+		&& proxy.password.isEmpty()
+		&& (proxy.type == MTP::ProxyData::Type::Socks5
+			|| proxy.type == MTP::ProxyData::Type::Http);
+	Webview::SetProxyServer(web
+		? ((proxy.type == MTP::ProxyData::Type::Socks5
+			? u"socks5://"_q
+			: u"http://"_q)
+			+ (proxy.host.contains(':') ? '[' + proxy.host + ']' : proxy.host)
+			+ ':'
+			+ QString::number(proxy.port)).toStdString()
+		: std::string());
 	Sandbox::Instance().refreshGlobalProxy();
 }
 

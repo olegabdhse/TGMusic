@@ -1053,6 +1053,7 @@ public class ConnectionsManager extends BaseController {
                 accountInstance.getMessagesController().checkPromoInfo(true);
             }
         }
+        org.telegram.messenger.TgWebProxy.applyLater(); // TGMusic: mini apps go the same way
     }
 
     public static native void native_switchBackend(int currentAccount, boolean restart);

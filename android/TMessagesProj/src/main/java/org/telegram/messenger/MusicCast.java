@@ -1752,6 +1752,12 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The messages of the queue are fetched here (by id, or by name when the song has none) and play as our own queue. */
     private void playQueue(int account, JSONArray q, int index, int seconds, boolean play) {
+        playQueue(account, q, index, seconds, play, false);
+    }
+
+    // beforeIsHistory: q is the play order of the other device (the start of a cast, "Забрать сюда"): what stands before
+    // the song played before it there and goes "back" here; in a list chosen on the remote it is the part above the song
+    private void playQueue(int account, JSONArray q, int index, int seconds, boolean play, boolean beforeIsHistory) {
         if (q == null || q.length() == 0) return;
         final ArrayList<MusicHub.Track> tracks = new ArrayList<>();
         final HashMap<Long, ArrayList<Integer>> byChannel = new HashMap<>(); // channel id -> places in the queue
@@ -1810,7 +1816,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
                 places.add(part);
             }
         }
-        final Runnable begin = () -> MusicHub.getInstance(account).playCast(tracks, tracks.get(start), seconds, play);
+        final Runnable begin = () -> MusicHub.getInstance(account).playCast(tracks, tracks.get(start), seconds, play, beforeIsHistory);
         if (requests.isEmpty()) {
             begin.run();
             return;
@@ -2322,7 +2328,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             }
             q.put(o);
         }
-        playQueue(account, ids != null && ids.length() == q.length() ? ids : q, index, position, true);
+        playQueue(account, ids != null && ids.length() == q.length() ? ids : q, index, position, true, true);
     }
 
     private JSONArray lastQueue; // the queue of the last state as it came, with the ids of the messages
@@ -2581,7 +2587,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         final MessageObject before = MediaController.getInstance().getPlayingMessageObject();
         pauseWhenStarts = null;
         if (q != null && q.length() > 0) {
-            playQueue(account, q, o.optInt("i"), pos, play);
+            playQueue(account, q, o.optInt("i"), pos, play, true);
         } else {
             hostStarting = false;
             scheduleState();

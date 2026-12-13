@@ -246,8 +246,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         findCovers(favorites);
         findCovers(history);
         // the picks shown from the disk are not gathered again on start while they are fresh and the history is the same
-        if (!forYou.isEmpty() && System.currentTimeMillis() - prefs.getLong("forYouAt", 0) < FOR_YOU_FRESH_MS) {
-            forYouSeeds = prefs.getString("forYouSeeds", null);
+        if (!forYou.isEmpty() && System.currentTimeMillis() - sharedPrefs().getLong("forYouAt", 0) < FOR_YOU_FRESH_MS) {
+            forYouSeeds = sharedPrefs().getString("forYouSeeds", null);
         }
         rememberCovers(history); // only what is new for the memory is saved, once, a few seconds later
         rememberCovers(forYou);
@@ -1134,10 +1134,15 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         return array;
     }
 
+    // "You listened" and "For you" are of the app, as on the computer: the same on every account, a switch keeps them.
+    private SharedPreferences prefsOf(String name) {
+        return "history".equals(name) || "forYou".equals(name) ? sharedPrefs() : prefs;
+    }
+
     private void readTracks(String name, ArrayList<Track> out) {
         out.clear();
         try {
-            final JSONArray array = new JSONArray(prefs.getString(name, "[]"));
+            final JSONArray array = new JSONArray(prefsOf(name).getString(name, "[]"));
             for (int i = 0; i < array.length(); i++) {
                 out.add(trackFrom(array.getJSONObject(i)));
             }
@@ -1148,18 +1153,93 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     private void writeTracks(String name, ArrayList<Track> tracks) {
         try {
-            prefs.edit().putString(name, tracksToJson(tracks).toString()).apply();
+            prefsOf(name).edit().putString(name, tracksToJson(tracks).toString()).apply();
+            if (tracks == history) shareListened(true);
+            else if (tracks == forYou) shareListened(false);
         } catch (Exception e) {
             FileLog.e(e);
         }
     }
 
     private void readHistory() {
+        joinSharedListened();
         readTracks("history", history);
     }
 
     private void writeHistory() {
         writeTracks("history", history);
+    }
+
+    // Once for each account: what it heard before the lists were shared joins the shared ones (by the time heard),
+    // its "For you" is taken when there is none yet.
+    private void joinSharedListened() {
+        if (prefs.getBoolean("listenedShared", false)) return;
+        try {
+            final SharedPreferences shared = sharedPrefs();
+            final ArrayList<Track> mine = new ArrayList<>(), all = new ArrayList<>();
+            final JSONArray own = new JSONArray(prefs.getString("history", "[]"));
+            for (int i = 0; i < own.length(); i++) mine.add(trackFrom(own.getJSONObject(i)));
+            final JSONArray common = new JSONArray(shared.getString("history", "[]"));
+            for (int i = 0; i < common.length(); i++) all.add(trackFrom(common.getJSONObject(i)));
+            final HashMap<String, Track> byKey = new HashMap<>();
+            for (Track t : all) byKey.put(t.key(), t);
+            for (Track t : mine) {
+                final Track known = byKey.get(t.key());
+                if (known == null) {
+                    all.add(t);
+                    byKey.put(t.key(), t);
+                } else {
+                    known.plays = Math.max(known.plays, t.plays);
+                    known.lastPlayed = Math.max(known.lastPlayed, t.lastPlayed);
+                    if (known.coverBig == null) known.coverBig = t.coverBig;
+                }
+            }
+            java.util.Collections.sort(all, (a, b) -> Long.compare(b.lastPlayed, a.lastPlayed));
+            while (all.size() > HISTORY_MAX) all.remove(all.size() - 1);
+            final SharedPreferences.Editor editor = shared.edit().putString("history", tracksToJson(all).toString());
+            if (!shared.contains("forYou") && prefs.contains("forYou")) {
+                editor.putString("forYou", prefs.getString("forYou", "[]"))
+                        .putLong("forYouAt", prefs.getLong("forYouAt", 0))
+                        .putString("forYouSeeds", prefs.getString("forYouSeeds", null));
+            }
+            editor.apply();
+            prefs.edit().putBoolean("listenedShared", true).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    // Another account heard a song or got a new "For you": the hub of each other account shows the same.
+    private void shareListened(boolean history) {
+        for (int i = 0; i < instances.size(); i++) {
+            final MusicHub other = instances.valueAt(i);
+            if (other == this) continue;
+            if (history) {
+                other.history.clear();
+                other.history.addAll(copyTracks(this.history));
+                other.heard.clear();
+                other.heard.addAll(other.history);
+            } else {
+                other.replacements.remove(other.forYou);
+                other.forYou.clear();
+                other.forYou.addAll(copyTracks(this.forYou));
+                other.forYouSeeds = this.forYouSeeds;
+                other.forYouLoading = false;
+            }
+            other.changed();
+        }
+    }
+
+    // The songs without the messages of this account (another account finds its own files by the names).
+    private static ArrayList<Track> copyTracks(ArrayList<Track> from) {
+        final ArrayList<Track> result = new ArrayList<>(from.size());
+        try {
+            final JSONArray array = tracksToJson(from);
+            for (int i = 0; i < array.length(); i++) result.add(trackFrom(array.getJSONObject(i)));
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return result;
     }
 
     private void readPlaylists(String name, ArrayList<Playlist> out) {
@@ -1305,7 +1385,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         forYou.addAll(list);
         forYouLoading = false;
         writeTracks("forYou", forYou);
-        prefs.edit().putLong("forYouAt", System.currentTimeMillis()).apply();
+        sharedPrefs().edit().putLong("forYouAt", System.currentTimeMillis()).apply();
         changed();
     }
 
@@ -2163,7 +2243,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             if (!found.isEmpty()) {
                 if (progressive) writeTracks("forYou", forYou);
                 else replaceQuietly(forYou, found, () -> writeTracks("forYou", forYou));
-                prefs.edit().putString("forYouSeeds", key).putLong("forYouAt", System.currentTimeMillis()).apply();
+                sharedPrefs().edit().putString("forYouSeeds", key).putLong("forYouAt", System.currentTimeMillis()).apply();
+                shareListened(false);
             } else if (forYou.isEmpty()) {
                 forYouSeeds = null;
             }
@@ -2765,15 +2846,15 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             return;
         }
         MusicCast.getInstance().choseHere(); // a pause the cast asked for is not of this song
-        startQueue(list, track, 0, true, true);
+        startQueue(list, track, 0, true, true, false);
     }
 
     /**
      * Cast: a queue that came from another device plays as our own one (found further, preloaded, extended), from the given
      * second of the song; paused when it was paused there.
      */
-    public void playCast(ArrayList<Track> list, Track track, int seconds, boolean playing) {
-        startQueue(list, track, seconds, playing, true); // the same queue as here: the cast only moves the sound
+    public void playCast(ArrayList<Track> list, Track track, int seconds, boolean playing, boolean beforeIsHistory) {
+        startQueue(list, track, seconds, playing, true, beforeIsHistory); // the same queue as here: the cast only moves the sound
     }
 
     /** Cast: the music went to another device: a queue that is still being found does not start, nothing more is added. */
@@ -2782,7 +2863,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         toFind = new ArrayList<>();
     }
 
-    private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing, boolean keepHistory) {
+    private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing, boolean keepHistory, boolean beforeIsHistory) {
         final MediaController controller = MediaController.getInstance();
         final int version = ++playVersion;
         final String shownCover = coverFor(track); // the picture its row showed
@@ -2792,7 +2873,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         // "Back" goes to the song heard before, "forward" from there returns to the one left; the same for a cast (it only
         // moves the sound). The playlist of the player is stored reversed: what played before stands after it.
         final ArrayList<MessageObject> history = new ArrayList<>();
-        if (keepHistory && interrupted != null && controller.isMusicPageQueue()) {
+        if (keepHistory && !beforeIsHistory && interrupted != null && controller.isMusicPageQueue()) {
             final ArrayList<MessageObject> current = new ArrayList<>(controller.getPlaylist());
             final int at = current.indexOf(interrupted);
             if (at >= 0) {
@@ -2854,7 +2935,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                         t.message.audioProgress = 0;
                         t.message.audioProgressSec = 0;
                         t.message.forceSeekTo = -1;
-                        if (afterCurrent || !keepHistory) ordered.add(t.message);
+                        if (afterCurrent || !keepHistory || beforeIsHistory) ordered.add(t.message); // (the other device's history: "back")
                         else above.add(t.message); // the list above the chosen song plays after the rest of it
                     }
                 } else if (afterCurrent && !queuedTitles.contains(titleKey(t))) {
@@ -2862,6 +2943,9 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 }
             }
             ordered.addAll(above);
+            aboveFirst = above.isEmpty() ? null : above.get(0);
+            MusicJournal.add("queue: " + ordered.size() + " in it, " + ordered.indexOf(track.message) + " back, "
+                + above.size() + " of the list above, " + missing.size() + " still to find" + (beforeIsHistory ? ", cast order" : ""));
             controller.setMusicPagePlaylist(ordered, track.message);
             if (!playing) controller.pauseMessage(track.message, false);
             toFind = missing;
@@ -2917,6 +3001,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     }
 
     private ArrayList<Track> toFind = new ArrayList<>();
+    // the first song of the list above the chosen one: the songs of the list found later go before it, not after it
+    private MessageObject aboveFirst;
     private final HashSet<String> queuedTitles = new HashSet<>();
     private final HashSet<Long> queuedFiles = new HashSet<>();
 
@@ -2950,7 +3036,11 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 }
                 final Runnable add = () -> {
                     if (t.message != null && version == playVersion && takeIntoQueue(t)) {
-                        MediaController.getInstance().appendToMusicPagePlaylist(t.message);
+                        // a song heard before starts from its beginning, not where it was left
+                        t.message.audioProgress = 0;
+                        t.message.audioProgressSec = 0;
+                        t.message.forceSeekTo = -1;
+                        MediaController.getInstance().appendToMusicPagePlaylist(t.message, aboveFirst);
                         preloadNext(); // the song that just came may be the next one
                         MusicCast.queueChanged(); // a remote of this device sees the longer queue
                     }

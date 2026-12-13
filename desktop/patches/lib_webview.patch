@@ -1,0 +1,71 @@
+diff --git a/webview/platform/win/webview_windows_edge_chromium.cpp b/webview/platform/win/webview_windows_edge_chromium.cpp
+index 9da1886..3e09494 100644
+--- a/webview/platform/win/webview_windows_edge_chromium.cpp
++++ b/webview/platform/win/webview_windows_edge_chromium.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "webview/webview_data_stream.h"
+ #include "webview/webview_embed.h"
++#include "webview/webview_interface.h"
+ #include "webview/platform/win/webview_windows_data_stream.h"
+ #include "base/algorithm.h"
+ #include "base/basic_types.h"
+@@ -1167,12 +1168,18 @@ void Instance::start(Config &&config) {
+ 		Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>().Detach(),
+ 		winrt::take_ownership_from_abi);
+ 	// Avoid Windows account lockouts: crbug.com/541310282.
+-	options->put_AdditionalBrowserArguments(config.restrictedOrigin.empty()
++	auto arguments = std::wstring(config.restrictedOrigin.empty()
+ 		? L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses"
+ 		: L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses,"
+ 			L"msSmartScreenProtection "
+ 			L"--force-webrtc-ip-handling-policy=disable_non_proxied_udp "
+ 			L"--mute-audio");
++	// TGMusic: through the proxy of Telegram (the tunnel), where the sites
++	// of mini apps are blocked.
++	if (const auto proxy = ProxyServer(); !proxy.empty()) {
++		arguments += L" --proxy-server=" + ToWide(proxy);
++	}
++	options->put_AdditionalBrowserArguments(arguments.c_str());
+ 	if (_hidden && !config.restrictedOrigin.empty()) {
+ 		_keepActiveTimer.callEach(kKeepActiveInterval);
+ 	}
+diff --git a/webview/webview_embed.cpp b/webview/webview_embed.cpp
+index a141f24..7ef5465 100644
+--- a/webview/webview_embed.cpp
++++ b/webview/webview_embed.cpp
+@@ -550,6 +550,20 @@ Fn<DataResult(DataRequest)> Window::dataRequestHandler() const {
+ 	};
+ }
+ 
++namespace {
++
++std::string GlobalProxyServer;
++
++} // namespace
++
++void SetProxyServer(const std::string &value) {
++	GlobalProxyServer = value;
++}
++
++std::string ProxyServer() {
++	return GlobalProxyServer;
++}
++
+ void ParseRangeHeaderFor(DataRequest &request, std::string_view header) {
+ 	const auto unsupported = [&] {
+ 		LOG(("Unsupported range header: ")
+diff --git a/webview/webview_interface.h b/webview/webview_interface.h
+index 3b33dcf..5cedcba 100644
+--- a/webview/webview_interface.h
++++ b/webview/webview_interface.h
+@@ -225,4 +225,9 @@ void ClearStorageDataByToken(const std::string &token);
+ [[nodiscard]] bool DeferTemporaryStorageRemoval(const QString &path);
+ void ClearStaleTemporaryStorage();
+ 
++// TGMusic: the proxy the web views go through ("socks5://host:port",
++// "http://host:port" or empty for the system one). Used by views made later.
++void SetProxyServer(const std::string &value);
++[[nodiscard]] std::string ProxyServer();
++
+ } // namespace Webview

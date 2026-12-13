@@ -334,7 +334,7 @@
   "Для оплаты VPN и прокси": "Untuk membayar VPN dan proksi",
   "призрак вкл": "hantu aktif",
   "призрак выкл": "hantu mati",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "Langganan perangkat ini dibayar dari akun Telegram lain. Langganan itu bisa diperpanjang dari akun tersebut.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "Langganan perangkat ini dibayar dari akun Telegram lain. Langganan itu juga bisa diperpanjang dari sini: perangkat tetap di dalamnya.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Jika dilanjutkan dengan akun ini, perangkat akan pindah ke langganannya, dan langganan lama tanpa perangkat ini.",
   "Продолжить с этого аккаунта": "Lanjutkan dengan akun ini",
   "В подписке уже %1 устройства. Отвяжите одно в боте, чтобы добавить новое.": "Langganan sudah berisi %1 perangkat. Lepaskan satu di bot untuk menambahkan yang baru.",
@@ -372,5 +372,6 @@
   "Ищем песню…": "Mencari lagu…",
   "Эти песни уже есть в плейлисте": "Lagu ini sudah ada di playlist",
   "Добавлено: %1": "Ditambahkan: %1",
-  "Добавлено песен: %1": "Lagu ditambahkan: %1"
+  "Добавлено песен: %1": "Lagu ditambahkan: %1",
+  "Продлить ту подписку": "Perpanjang langganan itu"
 }

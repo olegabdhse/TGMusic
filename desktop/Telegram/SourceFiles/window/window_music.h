@@ -80,7 +80,11 @@ void MusicCastPlay(
 	std::vector<MusicCastSong> queue,
 	int index,
 	crl::time position,
-	bool play);
+	bool play,
+	// The queue is the play order of the other device (the start of a
+	// cast, "Забрать сюда"): what stands before the song played there
+	// before it and goes "back" here, not after the rest.
+	bool beforeIsHistory = false);
 void MusicCastSetPlaying(not_null<Main::Session*> session, bool play);
 // The music went to the other device: paused here, nothing pending starts.
 void MusicCastStop(not_null<Main::Session*> session);

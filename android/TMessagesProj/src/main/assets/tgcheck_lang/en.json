@@ -452,7 +452,7 @@
   "Приглашение недействительно: оно уже использовано или прошли сутки.": "The invite is no longer valid: it was used, or a day has passed.",
   "В подписке уже %1 устройства. Пусть владелец отвяжет одно в боте.": "The subscription has %1 devices already. Its owner can unbind one in the bot.",
   "Это устройство — последнее в своей оплаченной подписке, перенести его нельзя.": "This device is the last one of its paid subscription, it cannot be moved.",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "The subscription of this device is paid from another Telegram account. It can be renewed from that account.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "The subscription of this device is paid from another Telegram account. You can also renew it from here: the device stays in it.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "If you continue with this account, the device moves to its subscription, and the old one stays without it.",
   "Продолжить с этого аккаунта": "Continue with this account",
   "Текст песни": "Lyrics",
@@ -469,5 +469,6 @@
   "Эти песни уже есть в плейлисте": "These songs are already in the playlist",
   "Добавлено: %1": "Added: %1",
   "Добавлено песен: %1": "Songs added: %1",
-  "Не удалось добавить песню.": "Couldn't add the song."
+  "Не удалось добавить песню.": "Couldn't add the song.",
+  "Продлить ту подписку": "Renew that subscription"
 }

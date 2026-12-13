@@ -121,6 +121,14 @@ public class TgGhost {
         return org.telegram.tgnet.ConnectionsManager.getInstance(account).getCurrentTime() + (file ? 30 : 12);
     }
 
+    // A message the ghost mode delayed (its date is the 12 or 30 s of the delay): the chat stays open, the screen of the
+    // scheduled messages is not opened for it as for a message scheduled by hand.
+    public static boolean isDelayedSend(int account, MessageObject message) {
+        if (message == null || message.messageOwner == null || !enabled() || !delaySends()) return false;
+        final int now = org.telegram.tgnet.ConnectionsManager.getInstance(account).getCurrentTime();
+        return message.messageOwner.date - now <= 40;
+    }
+
     // a delayed file can finish uploading after its date: the date is moved a little forward
     private static void keepFuture(TLObject req) {
         final int now = org.telegram.tgnet.ConnectionsManager.getInstance(UserConfig.selectedAccount).getCurrentTime();

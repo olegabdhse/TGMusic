@@ -425,7 +425,7 @@
   "Открыть настройки": "Sozlamalarni ochish",
   "Туннель TGMusic": "TGMusic tunneli",
   "Настроить можно в Настройках → TGMusic.": "Sozlamalar → TGMusic bo'limida sozlash mumkin.",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "Bu qurilma obunasi boshqa Telegram akkauntidan to'langan. Uni o'sha akkauntdan uzaytirish mumkin.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "Bu qurilma obunasi boshqa Telegram akkauntidan to'langan. Uni shu yerdan ham uzaytirish mumkin: qurilma unda qoladi.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Shu akkaunt bilan davom etsangiz, qurilma uning obunasiga o'tadi, eskisi esa usiz qoladi.",
   "Продолжить с этого аккаунта": "Shu akkaunt bilan davom etish",
   "Подключить": "Ulash",
@@ -463,5 +463,6 @@
   "Эти песни уже есть в плейлисте": "Bu qo‘shiqlar pleylistda allaqachon bor",
   "Добавлено: %1": "Qo‘shildi: %1",
   "Добавлено песен: %1": "Qo‘shilgan qo‘shiqlar: %1",
-  "Не удалось добавить песню.": "Qo‘shiqni qo‘shib bo‘lmadi."
+  "Не удалось добавить песню.": "Qo‘shiqni qo‘shib bo‘lmadi.",
+  "Продлить ту подписку": "O'sha obunani uzaytirish"
 }

@@ -700,7 +700,8 @@ private:
 		const QJsonArray &q,
 		int index,
 		double position,
-		bool play);
+		bool play,
+		bool beforeIsHistory);
 	bool notify(const QString &title, const QString &text);
 	void loadStarted(const Media::Player::TrackState &state);
 	void closePrompt();
@@ -1926,7 +1927,8 @@ void Manager::acceptPrompt() {
 		q,
 		c.value(u"i"_q).toInt(),
 		c.value(u"pos"_q).toDouble(),
-		c.value(u"play"_q).toBool(true));
+		c.value(u"play"_q).toBool(true),
+		true);
 }
 
 // A queue from the remote ("cast" or "cmd load"): plays here as the own
@@ -1935,7 +1937,8 @@ void Manager::playReceived(
 		const QJsonArray &q,
 		int index,
 		double position,
-		bool play) {
+		bool play,
+		bool beforeIsHistory) {
 	const auto weak = base::make_weak(this);
 	resolve(QueueFromJson(q), [=](std::vector<MusicCastSong> songs) {
 		if (!weak || songs.empty()) {
@@ -1946,7 +1949,8 @@ void Manager::playReceived(
 			std::move(songs),
 			index,
 			crl::time(position * 1000),
-			play);
+			play,
+			beforeIsHistory);
 		scheduleState();
 	});
 }
@@ -2495,7 +2499,8 @@ void Manager::handleCommand(const QString &from, const QJsonObject &c) {
 				q,
 				c.value(u"i"_q).toInt(),
 				c.value(u"pos"_q).toDouble(),
-				true);
+				true,
+				false);
 		}
 	}
 	scheduleState();
@@ -3183,6 +3188,7 @@ void Manager::take() {
 			std::move(songs),
 			remote.index,
 			crl::time(position * 1000),
+			true,
 			true);
 	});
 }

@@ -334,7 +334,7 @@
   "Для оплаты VPN и прокси": "Para pagar a VPN e o proxy",
   "призрак вкл": "fantasma ligado",
   "призрак выкл": "fantasma desligado",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "A assinatura deste dispositivo é paga por outra conta do Telegram. Ela pode ser renovada por essa conta.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "A assinatura deste dispositivo foi paga por outra conta do Telegram. Também é possível renová-la daqui: o dispositivo continua nela.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Se continuar com esta conta, o dispositivo passará para a assinatura dela e a anterior ficará sem ele.",
   "Продолжить с этого аккаунта": "Continuar com esta conta",
   "В подписке уже %1 устройства. Отвяжите одно в боте, чтобы добавить новое.": "A assinatura já tem %1 dispositivos. Desvincule um no bot para adicionar outro.",
@@ -372,5 +372,6 @@
   "Ищем песню…": "Procurando a música…",
   "Эти песни уже есть в плейлисте": "Essas músicas já estão na playlist",
   "Добавлено: %1": "Adicionado: %1",
-  "Добавлено песен: %1": "Músicas adicionadas: %1"
+  "Добавлено песен: %1": "Músicas adicionadas: %1",
+  "Продлить ту подписку": "Renovar essa assinatura"
 }

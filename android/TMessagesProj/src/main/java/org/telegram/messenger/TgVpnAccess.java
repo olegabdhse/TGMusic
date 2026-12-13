@@ -957,11 +957,16 @@ public class TgVpnAccess {
         try {
             new AlertDialog.Builder(activity)
                 .setTitle(t("VPN и прокси"))
-                .setMessage(t("Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.") + "\n\n"
+                .setMessage(t("Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.") + "\n\n"
                     + t("Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него."))
                 .setPositiveButton(t("Продолжить с этого аккаунта"), (dialog, which) -> {
                     pollFor(10 * 60_000L);
                     Browser.openUrl(activity, payUrl(true));
+                })
+                // or this account renews that subscription (a single payment): the device stays in it
+                .setNeutralButton(t("Продлить ту подписку"), (dialog, which) -> {
+                    pollFor(10 * 60_000L);
+                    Browser.openUrl(activity, "https://t.me/" + bot() + "?start=e_" + deviceCode());
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .show();

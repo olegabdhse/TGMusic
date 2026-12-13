@@ -310,7 +310,7 @@ public class MusicLyrics {
             folder().mkdirs();
             if (lrc == null || lrc.trim().isEmpty()) {
                 none.add(key);
-                write(fileFor(key, ".none2"), String.valueOf(System.currentTimeMillis()));
+                write(fileFor(key, ".none3"), String.valueOf(System.currentTimeMillis()));
                 FileLog.d("lyrics: none for a song");
             } else {
                 write(fileFor(key, ".lrc2"), lrc);
@@ -335,7 +335,9 @@ public class MusicLyrics {
             return;
         }
         if (race.neteaseDone != 0 && race.lrclibDone != 0) {
-            final boolean offline = race.neteaseDone == 2 && race.lrclibDone == 2;
+            // One source not reached (the VPN off after an install, a blocked site) and the other without words:
+            // not "none" for days, asked again in a minute.
+            final boolean offline = race.neteaseDone == 2 || race.lrclibDone == 2;
             final String text = !race.netease.isEmpty() ? race.netease : race.lrclib;
             races.remove(key);
             if (race.shown && text.isEmpty()) {
@@ -478,7 +480,7 @@ public class MusicLyrics {
                 if (text.isEmpty()) continue;
                 final double delta = duration > 0 ? Math.abs(object.optDouble("duration", 0) - seconds) : 0;
                 if (duration > 0 && delta > 8) otherVersions.add(timesOf(text));
-                else if (delta <= 2) near.add(object);
+                else if (delta <= 4) near.add(object); // as on the computer
             }
         } catch (Exception ignore) {
         }
@@ -598,7 +600,7 @@ public class MusicLyrics {
                 }
                 if (!artistOk) continue;
                 final double delta = duration > 0 ? Math.abs(song.optDouble("dt", 0) - duration) / 1000.0 : 0;
-                if (duration > 0 && delta > 2) continue; // another version: the times differ
+                if (duration > 0 && delta > 4) continue; // another version: the times differ (4 s, as on the computer)
                 if (delta < bestDelta) {
                     bestDelta = delta;
                     bestId = song.optLong("id");
@@ -661,7 +663,7 @@ public class MusicLyrics {
                 return parsed;
             }
         }
-        final File nothing = fileFor(key, ".none2");
+        final File nothing = fileFor(key, ".none3"); // ".none2": of the stricter search, asked again
         if (nothing.exists()) {
             try {
                 final long when = Long.parseLong(read(nothing).trim());

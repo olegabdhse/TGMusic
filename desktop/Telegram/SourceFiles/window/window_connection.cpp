@@ -1495,17 +1495,34 @@ void OpenBot(const QString &start, bool confirmed = false) {
 	if (pay && !confirmed) {
 		if (const auto window = SignedInWindow(); window && OwnedByOther(window)) {
 			// q_: agreed here to move the device, the bot asks no more.
-			window->uiShow()->showBox(Ui::MakeConfirmBox({
-				.text = Window::Tr(u"Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта."_q)
-					+ u"\n\n"_q
-					+ Window::Tr(u"Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него."_q),
-				.confirmed = [=](Fn<void()> close) {
-					close();
+			// Or this account renews that subscription (a single payment):
+			// the device stays in it.
+			window->uiShow()->showBox(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setTitle(rpl::single(Window::Tr(u"VPN и прокси"_q)));
+				box->setWidth(style::ConvertScale(400));
+				box->addRow(object_ptr<Ui::FlatLabel>(
+					box,
+					Window::Tr(u"Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней."_q)
+						+ u"\n\n"_q
+						+ Window::Tr(u"Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него."_q),
+					st::boxLabel));
+				box->addButton(rpl::single(Window::Tr(u"Продлить ту подписку"_q)), [=] {
+					box->closeBox();
+					WatchForPayment();
+					const auto link = BotLink(u"e_"_q + DeviceCode());
+					if (SignedInWindow()) {
+						UrlClickHandler::Open(link);
+					} else {
+						QDesktopServices::openUrl(QUrl(link));
+					}
+				});
+				box->addButton(rpl::single(Window::Tr(u"Продолжить с этого аккаунта"_q)), [=] {
+					box->closeBox();
 					OpenBot(start, true);
-				},
-				.confirmText = Window::Tr(u"Продолжить с этого аккаунта"_q),
-				.cancelText = Window::Tr(u"Отмена"_q),
-				.title = Window::Tr(u"VPN и прокси"_q),
+				});
+				box->addButton(rpl::single(Window::Tr(u"Отмена"_q)), [=] {
+					box->closeBox();
+				});
 			}));
 			return;
 		}

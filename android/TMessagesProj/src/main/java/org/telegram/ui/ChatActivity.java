@@ -23287,7 +23287,30 @@ public class ChatActivity extends BaseFragment implements
                 int mode = (Integer) args[3];
                 if (mode != chatMode && chatMode != MODE_SAVED && chatMode != MODE_SUGGESTIONS) {
                     if (chatMode != MODE_SCHEDULED && mode == MODE_SCHEDULED && !isPaused && LaunchActivity.getSafeLastFragment() == this && messagePreviewParams == null) {
-                        if (!arr.isEmpty() && arr.get(0).getId() < 0) {
+                        if (!arr.isEmpty() && arr.get(0).getId() < 0 && org.telegram.messenger.TgGhost.isDelayedSend(currentAccount, arr.get(0))) {
+                            // TG Check: delayed by the ghost mode: the chat stays, the button of the scheduled messages
+                            // shows it is on its way (it goes away by itself once the message is sent)
+                            if (chatMode == 0) {
+                                if (scheduledMessagesCount < 0) scheduledMessagesCount = 0;
+                                int delayed = 0;
+                                int latest = 0;
+                                for (MessageObject m : arr) {
+                                    if (m.getId() < 0) {
+                                        delayed++;
+                                        if (m.messageOwner != null) latest = Math.max(latest, m.messageOwner.date);
+                                    }
+                                }
+                                scheduledMessagesCount += delayed;
+                                updateScheduledInterface(true);
+                                // gone once the server sent them (a few seconds after their date)
+                                final int sentCount = delayed;
+                                final long wait = Math.max(0, latest - getConnectionsManager().getCurrentTime()) * 1000L + 3000;
+                                AndroidUtilities.runOnUIThread(() -> {
+                                    scheduledMessagesCount = Math.max(0, scheduledMessagesCount - sentCount);
+                                    updateScheduledInterface(true);
+                                }, wait);
+                            }
+                        } else if (!arr.isEmpty() && arr.get(0).getId() < 0) {
                             openScheduledMessages(arr.get(0).getId(), arr.get(0).messageOwner != null && arr.get(0).messageOwner.video_processing_pending);
                         }
                     }

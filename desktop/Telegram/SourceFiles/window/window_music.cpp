@@ -4840,6 +4840,14 @@ public:
 	[[nodiscard]] uint64 sessionUserId() const {
 		return _session->userId().bare;
 	}
+	// The page goes with its account on a switch: "For you" and what it
+	// was made from are saved now, not 2 s later (the page of the next
+	// account read the old ones and built "For you" again).
+	~MusicPage() {
+		if (_cacheLoaded && _saveCacheTimer.isActive()) {
+			saveCache();
+		}
+	}
 	MusicPage(QWidget *parent, not_null<SessionController*> controller)
 	: RpWidget(parent)
 	, _controller(controller)
@@ -5206,12 +5214,15 @@ public:
 			std::vector<Track> tracks,
 			int index,
 			crl::time position,
-			bool play) {
+			bool play,
+			bool beforeIsHistory) {
 		if (tracks.empty()) {
 			return;
 		}
 		index = std::clamp(index, 0, int(tracks.size()) - 1);
-		orderWithHistory(tracks, index);
+		if (!beforeIsHistory) {
+			orderWithHistory(tracks, index);
+		}
 		_unshuffled.clear();
 		_queue = std::move(tracks);
 		_retriedIndex = -1;
@@ -11133,7 +11144,8 @@ void MusicCastPlay(
 		std::vector<MusicCastSong> queue,
 		int index,
 		crl::time position,
-		bool play) {
+		bool play,
+		bool beforeIsHistory) {
 	const auto page = CastPage(session, true);
 	if (!page || queue.empty()) {
 		return;
@@ -11161,7 +11173,7 @@ void MusicCastPlay(
 		).arg(page->sessionUserId()
 		).arg(session->userId().bare
 		).arg(session->windows().size()));
-	page->castPlay(std::move(tracks), index, position, play);
+	page->castPlay(std::move(tracks), index, position, play, beforeIsHistory);
 }
 
 void MusicCastSetPlaying(not_null<Main::Session*> session, bool play) {

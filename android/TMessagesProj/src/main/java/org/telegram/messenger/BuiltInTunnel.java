@@ -299,16 +299,50 @@ public class BuiltInTunnel {
         });
     }
 
+    // TGMusic: a new install goes directly, as on the PC; the tunnel is selected only when Telegram does not connect so
+    // (see watchDirect). Those without blocks never go through it.
+    private static final String AUTO_KEY = "tgcheck_tunnel_auto";
+    private static final long NO_CONNECTION_MS = 15_000;
+    private static long lastConnected;
+
     private static void turnOnFirstTime(Context context) {
         final SharedPreferences preferences = context.getSharedPreferences("mainconfig", Context.MODE_PRIVATE);
-        if (preferences.getBoolean(SET_KEY, false)) return;
-        final SharedPreferences.Editor editor = preferences.edit();
-        editor.putBoolean(SET_KEY, true);
-        if (!preferences.getBoolean("proxy_enabled", false)) {
-            settings().toSharedPreferences(editor);
-            editor.putBoolean("proxy_enabled", true);
+        if (!preferences.getBoolean(SET_KEY, false)) {
+            final SharedPreferences.Editor editor = preferences.edit();
+            editor.putBoolean(SET_KEY, true);
+            if (!preferences.getBoolean("proxy_enabled", false)) editor.putBoolean(AUTO_KEY, true);
+            editor.commit();
         }
-        editor.commit();
+        if (preferences.getBoolean(AUTO_KEY, false)) {
+            lastConnected = android.os.SystemClock.elapsedRealtime();
+            AndroidUtilities.runOnUIThread(() -> watchDirect(context), 2000);
+        }
+    }
+
+    // Every 2 s while the connection is direct: no connection for 15 s with a network there, and the tunnel takes it up.
+    // A proxy chosen by the user meanwhile ends the watching.
+    private static void watchDirect(Context context) {
+        final SharedPreferences preferences = context.getSharedPreferences("mainconfig", Context.MODE_PRIVATE);
+        if (!preferences.getBoolean(AUTO_KEY, false)) return;
+        if (preferences.getBoolean("proxy_enabled", false) || BuiltInTunnelVpn.isOn()) {
+            preferences.edit().remove(AUTO_KEY).commit();
+            return;
+        }
+        final long now = android.os.SystemClock.elapsedRealtime();
+        final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+        if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating
+                || state == ConnectionsManager.ConnectionStateWaitingForNetwork) {
+            lastConnected = now;
+        } else if (now - lastConnected >= NO_CONNECTION_MS && (!TgVpnAccess.enabled() || TgVpnAccess.hasKey())) {
+            FileLog.d("tunnel: no direct connection, the tunnel");
+            final SharedPreferences.Editor editor = preferences.edit().remove(AUTO_KEY);
+            settings().toSharedPreferences(editor);
+            editor.putBoolean("proxy_enabled", true).commit();
+            ConnectionsManager.setProxySettings(true, settings());
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> watchDirect(context), 2000);
     }
 
     /** v2.0: the local SOCKS of the tunnel answers (for the relay of the cast when the server is not reached directly). */

@@ -1811,7 +1811,9 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     private boolean musicPageWaitsForMore;
 
     public boolean hasNextMusic() {
-        if (!musicPageQueue || SharedConfig.repeatMode == 1) return true;
+        // TG Check: "repeat the list" does not go round here: past the last song stand the songs heard before, which then
+        // played again from where they were cut off; the queue waits for more instead (it is filled up by itself)
+        if (!musicPageQueue) return true;
         final ArrayList<MessageObject> list = SharedConfig.shuffleMusic ? shuffledPlaylist : playlist;
         final int next = currentPlaylistNum + (isPlaylistOrderReversed() ? 1 : -1);
         return next >= 0 && next < list.size();
@@ -2831,6 +2833,17 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         if (playlist.isEmpty()) {
             return;
         }
+        if (musicPageQueue && currentPlaylistNum >= 0 && currentPlaylistNum < playlist.size()) {
+            // TG Check: only the songs still to come are mixed; what played before keeps its place after the song
+            // (shuffle had put the songs already heard, with their old positions, among the next ones)
+            final ArrayList<MessageObject> ahead = new ArrayList<>(playlist.subList(0, currentPlaylistNum));
+            java.util.Collections.shuffle(ahead, Utilities.random);
+            shuffledPlaylist.clear();
+            shuffledPlaylist.addAll(ahead);
+            shuffledPlaylist.addAll(playlist.subList(currentPlaylistNum, playlist.size()));
+            currentPlaylistNum = ahead.size();
+            return;
+        }
         ArrayList<MessageObject> all = new ArrayList<>(playlist);
         shuffledPlaylist.clear();
 
@@ -3092,6 +3105,22 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     }
 
     /** Music tab: a song found after the start goes to the end of the queue. */
+    /** TG Check: a found song of the chosen list goes before the part of the list above the chosen song (stored reversed:
+     * just after it), not after everything; with no such part, or when it already plays, at the end as usual. */
+    public void appendToMusicPagePlaylist(MessageObject messageObject, MessageObject before) {
+        final int at = before != null && !SharedConfig.shuffleMusic ? playlist.indexOf(before) : -1;
+        if (at < 0 || currentPlaylistNum <= at || playlist.contains(messageObject) || !messageObject.isMusic()) {
+            appendToMusicPagePlaylist(messageObject);
+            return;
+        }
+        playlist.add(at + 1, messageObject);
+        playlistMap.put(messageObject.getId(), messageObject);
+        currentPlaylistNum++;
+        if (playingMessageObject != null) {
+            NotificationCenter.getInstance(playingMessageObject.currentAccount).postNotificationName(NotificationCenter.messagePlayingPlayStateChanged, playingMessageObject.getId());
+        }
+    }
+
     public void appendToMusicPagePlaylist(MessageObject messageObject) {
         if (playlist.isEmpty() || playlist.contains(messageObject) || !messageObject.isMusic()) {
             return;
@@ -3235,6 +3264,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             playingMessageObject.resetPlayingProgress();
         }
         playMusicAgain = true;
+        startFromBeginning(currentPlayList.get(currentPlaylistNum));
         playMessage(currentPlayList.get(currentPlaylistNum));
     }
 
@@ -3254,11 +3284,23 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             return;
         }
         playMusicAgain = true;
+        startFromBeginning(currentPlayList.get(currentPlaylistNum));
         playMessage(currentPlayList.get(currentPlaylistNum));
     }
     
+    // TG Check: next / back in the music queue start a song from its beginning, not where it was cut off before
+    private void startFromBeginning(MessageObject messageObject) {
+        if (!musicPageQueue || messageObject == null || messageObject == playingMessageObject) return;
+        messageObject.audioProgress = 0;
+        messageObject.audioProgressSec = 0;
+        messageObject.forceSeekTo = -1;
+    }
+
     // saved music lists are stored top to bottom, while chat playlists are stored oldest first
     private boolean isPlaylistOrderReversed() {
+        // TG Check: the queue of the music page has its own order (what played before stands after the song, the next
+        // songs before it): "reversed order" of Telegram's player turned "next" back into the songs already heard.
+        if (musicPageQueue) return false;
         return currentSavedMusicList != null ? !SharedConfig.playOrderReversed : SharedConfig.playOrderReversed;
     }
 

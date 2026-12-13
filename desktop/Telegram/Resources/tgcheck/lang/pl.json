@@ -334,7 +334,7 @@
   "Для оплаты VPN и прокси": "Do opłacenia VPN i proxy",
   "призрак вкл": "duch wł.",
   "призрак выкл": "duch wył.",
-  "Подписка этого устройства оплачена с другого аккаунта Telegram. Продлить её можно из того аккаунта.": "Subskrypcja tego urządzenia jest opłacona z innego konta Telegram. Można ją przedłużyć z tamtego konta.",
+  "Подписка этого устройства оплачена с другого аккаунта Telegram. Её можно продлить и отсюда: устройство останется в ней.": "Subskrypcja tego urządzenia jest opłacona z innego konta Telegram. Można ją też przedłużyć stąd: urządzenie w niej zostanie.",
   "Если продолжить с этого аккаунта, устройство перейдёт в его подписку, а прежняя останется без него.": "Jeśli kontynuujesz z tym kontem, urządzenie przejdzie do jego subskrypcji, a poprzednia zostanie bez niego.",
   "Продолжить с этого аккаунта": "Kontynuuj z tym kontem",
   "В подписке уже %1 устройства. Отвяжите одно в боте, чтобы добавить новое.": "Subskrypcja ma już %1 urządzenia. Odłącz jedno w bocie, aby dodać nowe.",
@@ -372,5 +372,6 @@
   "Ищем песню…": "Szukamy utworu…",
   "Эти песни уже есть в плейлисте": "Te utwory są już na playliście",
   "Добавлено: %1": "Dodano: %1",
-  "Добавлено песен: %1": "Dodano utworów: %1"
+  "Добавлено песен: %1": "Dodano utworów: %1",
+  "Продлить ту подписку": "Przedłuż tamtą subskrypcję"
 }
