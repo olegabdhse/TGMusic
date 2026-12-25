@@ -7,24 +7,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "platform/win/main_window_win.h"
 
+#include "base/call_delayed.h"
+#include "base/debug_log.h"
+#include "ui/rp_widget.h"
 #include "platform/platform_specific.h"
-#include "platform/platform_notifications_manager.h"
 #include "platform/win/tray_win.h"
 #include "platform/win/windows_dlls.h"
 #include "platform/win/integration_win.h"
 #include "window/notifications_manager.h"
 #include "window/window_session_controller.h"
-#include "mainwindow.h"
 #include "main/main_session.h"
-#include "base/algorithm.h"
 #include "base/crc32hash.h"
 #include "base/platform/win/base_windows_wrl.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "core/sandbox.h"
 #include "lang/lang_keys.h"
-#include "storage/localstorage.h"
-#include "ui/widgets/popup_menu.h"
 #include "ui/ui_utility.h"
 #include "window/themes/window_theme.h"
 #include "window/window_controller.h"
@@ -36,7 +34,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QScreen>
 #include <QtCore/QOperatingSystemVersion>
 
-#include <Shobjidl.h>
 #include <shellapi.h>
 #include <WtsApi32.h>
 #include <dwmapi.h>
@@ -44,8 +41,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <windows.ui.viewmanagement.h>
 #include <UIViewSettingsInterop.h>
 
-#include <Windowsx.h>
-#include <VersionHelpers.h>
 
 // Taken from qtbase/src/gui/image/qpixmap_win.cpp
 HICON qt_pixmapToWinHICON(const QPixmap &);
@@ -398,6 +393,73 @@ MainWindow::MainWindow(not_null<Window::Controller*> controller)
 	}, lifetime());
 
 	setupPreviewPasscodeLock();
+	setupSystemFrameCheck();
+}
+
+// TG Check: on some computers the caption of Windows stayed over our own
+// one, two titles with two rows of buttons. The system is asked to take it
+// away only once, here it is checked that it is really gone.
+void MainWindow::setupSystemFrameCheck() {
+	shownValue(
+	) | rpl::filter([](bool shown) {
+		return shown;
+	}) | rpl::on_next([=] {
+		_systemFrameRetries = 0;
+		for (const auto delay : { 300, 1500, 5000 }) {
+			base::call_delayed(crl::time(delay), this, [=] {
+				checkSystemFrame();
+			});
+		}
+	}, lifetime());
+}
+
+void MainWindow::checkSystemFrame() {
+	const auto title = titleWidget();
+	if (!_hWnd
+		|| !title
+		|| title->isHidden()
+		|| isHidden()
+		|| isFullScreen()
+		|| IsIconic(_hWnd)) {
+		return;
+	}
+	auto window = RECT();
+	auto client = POINT{ 0, 0 };
+	if (!GetWindowRect(_hWnd, &window) || !ClientToScreen(_hWnd, &client)) {
+		return;
+	}
+	// A maximized window has its borders out of the screen.
+	const auto border = IsZoomed(_hWnd)
+		? (GetSystemMetrics(SM_CYSIZEFRAME)
+			+ GetSystemMetrics(SM_CXPADDEDBORDER))
+		: 0;
+	const auto top = int(client.y - window.top);
+	const auto both = (top - border) >= (GetSystemMetrics(SM_CYCAPTION) / 2);
+	if (both || !_systemFrameLogged) {
+		_systemFrameLogged = true;
+		auto composition = BOOL(FALSE);
+		DwmIsCompositionEnabled(&composition);
+		LOG(("TG Check frame: %1, top %2, border %3, style %4, ex %5, "
+			"composition %6, build %7."
+			).arg(both ? u"two titles"_q : u"ok"_q
+			).arg(top
+			).arg(border
+			).arg(QString::number(GetWindowLongPtr(_hWnd, GWL_STYLE), 16)
+			).arg(QString::number(GetWindowLongPtr(_hWnd, GWL_EXSTYLE), 16)
+			).arg(composition ? 1 : 0
+			).arg(QOperatingSystemVersion::current().microVersion()));
+	}
+	if (!both) {
+		return;
+	}
+	if (++_systemFrameRetries < 3) {
+		// Asks for the size of the client area again.
+		setNativeFrame(false);
+	} else {
+		// The system does not let its caption go: only it stays then.
+		LOG(("TG Check frame: the caption of the system is kept."));
+		setNativeFrame(true);
+	}
 }
 
 void MainWindow::setupPreviewPasscodeLock() {
@@ -844,21 +906,6 @@ QString ScreenDisplayLabel(const QScreen *screen) {
 	}
 
 	return name;
-}
-
-QRect ScreenAvailableGeometry(const QScreen *screen) {
-	if (!screen) {
-		return QRect();
-	}
-	auto result = screen->availableGeometry();
-	const auto geometry = screen->geometry();
-	const auto ratio = screen->devicePixelRatio();
-	if (ratio > 0.) {
-		result.moveTopLeft(geometry.topLeft() + QPoint(
-			int(base::SafeRound((result.x() - geometry.x()) / ratio)),
-			int(base::SafeRound((result.y() - geometry.y()) / ratio))));
-	}
-	return result;
 }
 
 } // namespace Platform

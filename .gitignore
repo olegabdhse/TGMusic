@@ -6,6 +6,7 @@ android/local.properties
 desktop/out/
 desktop/Telegram/Resources/tgcheck/xray.exe
 android/TMessagesProj/src/main/jniLibs/arm64-v8a/libxray.so
+android/TMessagesProj/src/main/jniLibs/armeabi-v7a/libxray.so
 installer/bin/
 installer/obj/
 *.log

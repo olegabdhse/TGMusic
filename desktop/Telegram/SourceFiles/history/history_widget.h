@@ -7,23 +7,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "chat_helpers/field_characters_count_manager.h"
+#include "chat_helpers/rich_paste_toast.h"
+#include "data/data_report.h"
+#include "history/view/controls/history_view_bot_menu_button.h"
 #include "history/view/controls/history_view_compose_media_edit_manager.h"
 #include "history/view/history_view_corner_buttons.h"
+#include "history/history.h"
 #include "history/history_drag_area.h"
 #include "history/history_item_helpers.h"
 #include "history/history_view_highlight_manager.h"
 #include "history/history_view_top_toast.h"
-#include "history/history.h"
-#include "chat_helpers/field_characters_count_manager.h"
-#include "chat_helpers/rich_paste_toast.h"
-#include "data/data_report.h"
-#include "window/section_widget.h"
-#include "window/window_session_controller.h"
-#include "history/view/controls/history_view_bot_menu_button.h"
-#include "ui/effects/message_sending_history.h"
-#include "ui/widgets/fields/input_field.h"
 #include "mtproto/sender.h"
 #include "tgw/tgw_scroll.h"
+#include "ui/effects/message_sending_history.h"
+#include "ui/widgets/fields/input_field.h"
+#include "window/section_widget.h"
+#include "window/window_session_controller.h"
+
+class QPainter;
 
 enum class SendMediaType;
 class MessageLinksParser;
@@ -40,6 +42,7 @@ class PhotoMedia;
 struct DrawToReplyRequest;
 struct SendError;
 struct ComposeStash;
+struct LocalDraftAddition;
 } // namespace Data
 
 namespace SendMenu {
@@ -120,6 +123,7 @@ class TopBarWidget;
 class PaysStatus;
 class ContactStatus;
 class BusinessBotStatus;
+class ChannelBarButton;
 class Element;
 class PinnedTracker;
 class TranslateBar;
@@ -140,6 +144,7 @@ class WebpageProcessor;
 class CharactersLimitLabel;
 class PhotoEditSpoilerManager;
 class ComposeAiButton;
+class ComposeAiRewrite;
 class ComposeTooltipManager;
 class RichDraftPreview;
 class StashManager;
@@ -180,6 +185,7 @@ public:
 	void windowShown();
 	[[nodiscard]] bool markingMessagesRead() const;
 	[[nodiscard]] bool markingContentsRead() const;
+	[[nodiscard]] bool countingReads() const;
 	bool skipItemRepaint();
 	void checkActivation();
 
@@ -203,6 +209,7 @@ public:
 	void delayedShowAt(MsgId showAtMsgId, const Window::SectionShow &params);
 
 	bool updateReplaceMediaButton();
+	void startMediaReplace();
 	void updateFieldPlaceholder();
 
 	bool confirmSendingFiles(const QStringList &files);
@@ -270,7 +277,7 @@ public:
 	void sendBotCommand(const Bot::SendCommandRequest &request);
 	void hideSingleUseKeyboard(FullMsgId replyToId);
 	bool insertBotCommand(const QString &cmd);
-	void insertTextAtCursor(const QString &text);
+	bool insertTextAtCursor(const QString &text);
 
 	bool eventFilter(QObject *obj, QEvent *e) override;
 
@@ -385,7 +392,7 @@ private:
 	};
 	struct ScrollChange {
 		ScrollChangeType type;
-		int value;
+		int value = 0;
 	};
 	struct ChooseMessagesForReport {
 		Data::ReportInput reportInput;
@@ -408,13 +415,15 @@ private:
 	bool cornerButtonsUnreadMayBeShown() override;
 	bool cornerButtonsHas(HistoryView::CornerButtonType type) override;
 
+	[[nodiscard]] bool historyShown() const;
 	[[nodiscard]] bool checkSendPayment(
 		int messagesCount,
 		Api::SendOptions options,
-		Fn<void(int)> withPaymentApproved);
+		Fn<void(int)> withPaymentApproved,
+		Fn<void(int)> resendDisplaced = nullptr);
 
 	void checkSuggestToGigagroup();
-	void processReply();
+	void processReply(bool passive = false);
 	void setReplyFieldsFromProcessing();
 
 	void initTabbedSelector();
@@ -459,28 +468,34 @@ private:
 	void refreshJoinChannelText();
 	void refreshGiftToChannelShown();
 	void refreshDirectMessageShown();
-	void requestMessageData(MsgId msgId);
-	void messageDataReceived(not_null<PeerData*> peer, MsgId msgId);
+	void requestMessageData(FullMsgId id);
+	void messageDataReceived(FullMsgId id);
 
 	[[nodiscard]] Api::SendAction prepareSendAction(
-		Api::SendOptions options);
+		Api::SendOptions options,
+		std::optional<FullReplyTo> reply = std::nullopt);
 	void sendTextWithTags(
 		TextWithTags textWithTags,
 		bool useWebPageDraft,
 		Api::SendOptions options,
-		Fn<void()> done);
+		Fn<void()> done,
+		bool fromField = false);
 	void sendRichDraft(
 		std::shared_ptr<const Iv::RichPage> page,
-		Api::SendOptions options);
+		Api::SendOptions options,
+		std::optional<TextWithEntities> summary = std::nullopt);
 	void sendRichDraftWithoutFormatting(
 		std::shared_ptr<const Iv::RichPage> page,
 		Api::SendOptions options);
-	void sendVoice(const VoiceToSend &data);
+	void sendVoice(
+		const VoiceToSend &data,
+		std::optional<Api::SendAction> directRetry = std::nullopt);
 	void sendWithTextOverride(
 		TextWithEntities text,
 		Api::SendOptions options,
 		Fn<void()> done);
-	void send(Api::SendOptions options);
+	void send(Api::SendOptions options, bool withAiStyle = true);
+	[[nodiscard]] bool interceptSendWithAiStyle(Api::SendOptions options);
 	void sendWithModifiers(Qt::KeyboardModifiers modifiers);
 	void sendScheduled(Api::SendOptions initialOptions);
 	[[nodiscard]] SendMenu::Details sendButtonMenuDetails() const;
@@ -505,8 +520,9 @@ private:
 	void startBotCommand();
 	void hidePinnedMessage();
 	void cancelFieldAreaState();
+	void setupSendFilesConfirmation(not_null<SendFilesBox*> box);
 	void unblockUser();
-	void sendBotStartCommand();
+	void sendBotStartCommand(bool commandOnly = false);
 	void joinChannel();
 
 	void supportInitAutocomplete();
@@ -518,6 +534,7 @@ private:
 	void showFinished();
 	void updateOverStates(QPoint pos);
 	void clearOverStates();
+	[[nodiscard]] bool canEditMediaPreview() const;
 	void chooseAttach(std::optional<bool> overrideSendImagesAsPhotos = {});
 	void sendButtonClicked();
 	void stopStreamedDraft();
@@ -539,9 +556,9 @@ private:
 		const QString &insertTextOnCancel = QString());
 	bool confirmSendingFiles(
 		Ui::PreparedList &&list,
-		const QString &insertTextOnCancel = QString());
+		const QString &insertTextOnCancel = QString(),
+		const TextWithTags *caption = nullptr);
 	bool showSendingFilesError(const Ui::PreparedList &list) const;
-	bool showSendingFilesError(const Ui::PreparedBundle &bundle) const;
 
 	bool showSendMessageError(
 		const TextWithTags &textWithTags,
@@ -557,7 +574,8 @@ private:
 
 	void sendingFilesConfirmed(
 		std::shared_ptr<Ui::PreparedBundle> bundle,
-		Api::SendOptions options);
+		Api::SendOptions options,
+		FullReplyTo reply);
 
 	void sendBotCommand(
 		const Bot::SendCommandRequest &request,
@@ -592,10 +610,13 @@ private:
 	void updateDiscardRichDraftVisibility();
 	void updateDiscardRichDraftGeometry();
 	[[nodiscard]] bool canSendAiComposeDirect() const;
+	[[nodiscard]] bool canRewriteWithAiStyle() const;
+	[[nodiscard]] auto createAiRewrite()
+	-> std::unique_ptr<HistoryView::Controls::ComposeAiRewrite>;
 
 	[[nodiscard]] MsgId resolveReplyToTopicRootId();
 	[[nodiscard]] Data::ForumTopic *resolveReplyToTopic();
-	[[nodiscard]] bool canWriteMessage() const;
+	[[nodiscard]] bool canWriteMessage(bool ignoreSearch = false) const;
 	[[nodiscard]] bool hasEnoughLinesForAi() const;
 	[[nodiscard]] bool hasEnoughLinesForExpand() const;
 	[[nodiscard]] bool textExceedsMaxSize() const;
@@ -662,9 +683,9 @@ private:
 
 	void sendInlineResult(InlineBots::ResultSelected result);
 
-	void drawField(Painter &p, const QRect &rect);
+	void drawField(QPainter &p, const QRect &rect);
 	void paintEditHeader(
-		Painter &p,
+		QPainter &p,
 		const QRect &rect,
 		int left,
 		int top) const;
@@ -714,6 +735,7 @@ private:
 	// messages bar, choosing from _history and _migrated unreadBar.
 	std::optional<int> unreadBarTop() const;
 	int itemTopForHighlight(not_null<HistoryView::Element*> view) const;
+	[[nodiscard]] HistoryView::Element *closestLoadedView(MsgId id) const;
 	void scrollToCurrentVoiceMessage(FullMsgId fromId, FullMsgId toId);
 
 	void writeDrafts();
@@ -726,6 +748,11 @@ private:
 	void clearFieldText(
 		TextUpdateEvents events = 0,
 		FieldHistoryAction fieldHistoryAction = FieldHistoryAction::Clear);
+	void restoreFieldText(
+		const TextWithTags &text,
+		int anchor,
+		int position,
+		const QString &insertTextOnCancel);
 	[[nodiscard]] int fieldHeight() const;
 	[[nodiscard]] bool fieldOrDisabledShown() const;
 	[[nodiscard]] bool fieldHasSendText() const;
@@ -741,6 +768,8 @@ private:
 	[[nodiscard]] bool isComposeBoxOpen() const;
 	[[nodiscard]] bool hasEditDraft() const;
 	[[nodiscard]] bool bypassNormalDraftHandling() const;
+	[[nodiscard]] bool localDraftHeld() const;
+	void applyLocalDraftAddition(const Data::LocalDraftAddition &addition);
 	[[nodiscard]] bool shouldShowRichDraftPreview() const;
 	void clearRichDraft();
 	void migrateFieldToRichEditor();
@@ -778,6 +807,8 @@ private:
 
 	[[nodiscard]] bool isRecording() const;
 	[[nodiscard]] bool isSearching() const;
+	void closeModesHidingComposer();
+	[[nodiscard]] bool closeModesHidingReply();
 
 	[[nodiscard]] bool isBotStart() const;
 	[[nodiscard]] bool isBlocked() const;
@@ -938,14 +969,15 @@ private:
 
 	const std::shared_ptr<Ui::SendButton> _send;
 	rpl::event_stream<bool> _sendLockBadge;
+	base::Timer _slowmodeLabelTimer;
 	HistoryView::Controls::ComposeAiButton * const _aiButton = nullptr;
 	Ui::IconButton * const _sendAsFile = nullptr;
 	Ui::IconButton * const _expand = nullptr;
 	Ui::IconButton * const _discardRichDraft = nullptr;
 	object_ptr<Ui::FlatButton> _unblock;
 	object_ptr<Ui::FlatButton> _botStart;
-	object_ptr<Ui::FlatButton> _joinChannel;
-	object_ptr<Ui::FlatButton> _muteUnmute;
+	object_ptr<HistoryView::ChannelBarButton> _joinChannel;
+	object_ptr<HistoryView::ChannelBarButton> _muteUnmute;
 	QPointer<Ui::IconButton> _giftToChannel;
 	QPointer<Ui::IconButton> _directMessage;
 	rpl::lifetime _directMessageLifetime;
@@ -980,14 +1012,15 @@ private:
 	bool _cmdStartShown = false;
 	object_ptr<Ui::InputField> _field;
 	std::unique_ptr<HistoryView::Controls::RichDraftPreview> _richDraftPreview;
+	const std::unique_ptr<HistoryView::Controls::ComposeAiRewrite> _aiRewrite;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;
 	std::unique_ptr<Ui::RpWidget> _sendRestriction;
 	using CharactersLimitLabel = HistoryView::Controls::CharactersLimitLabel;
 	base::unique_qptr<CharactersLimitLabel> _charsLimitation;
 	QString _sendRestrictionKey;
-	Ui::Animations::Simple _inPhotoEditOver;
+	Ui::Animations::Simple _inMediaEditOver;
 	bool _inDetails = false;
-	bool _inPhotoEdit = false;
+	bool _inMediaEdit = false;
 	bool _inClickable = false;
 
 	bool _kbShown = false;
@@ -1023,6 +1056,10 @@ private:
 
 	crl::time _saveDraftStart = 0;
 	bool _saveDraftText = false;
+	bool _draftHeldByRecording = false;
+	bool _draftHeldWithoutField = false;
+	bool _pendingReplyPassive = false;
+	FullReplyTo _replyAtFieldHold;
 	base::Timer _saveDraftTimer;
 	base::Timer _saveCloudDraftTimer;
 	rpl::lifetime _threadFieldVisibleLifetime;
@@ -1053,6 +1090,7 @@ private:
 	int _topDelta = 0;
 
 	SendPaymentHelper _sendPayment;
+	base::has_weak_ptr _textSendGuard;
 
 	rpl::event_stream<> _cancelRequests;
 	// Last, so the handler ends before any members it uses are destroyed.

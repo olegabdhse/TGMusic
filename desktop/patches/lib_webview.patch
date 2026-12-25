@@ -1,5 +1,5 @@
 diff --git a/webview/platform/win/webview_windows_edge_chromium.cpp b/webview/platform/win/webview_windows_edge_chromium.cpp
-index 9da1886..3e09494 100644
+index 17bc509..c8ab67e 100644
 --- a/webview/platform/win/webview_windows_edge_chromium.cpp
 +++ b/webview/platform/win/webview_windows_edge_chromium.cpp
 @@ -8,6 +8,7 @@
@@ -10,15 +10,16 @@ index 9da1886..3e09494 100644
  #include "webview/platform/win/webview_windows_data_stream.h"
  #include "base/algorithm.h"
  #include "base/basic_types.h"
-@@ -1167,12 +1168,18 @@ void Instance::start(Config &&config) {
- 		Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>().Detach(),
+@@ -1298,13 +1299,19 @@ void Instance::start(Config &&config) {
  		winrt::take_ownership_from_abi);
  	// Avoid Windows account lockouts: crbug.com/541310282.
+ 	// File choosers in panels under 400x300: WebView2Feedback issue 5797.
 -	options->put_AdditionalBrowserArguments(config.restrictedOrigin.empty()
 +	auto arguments = std::wstring(config.restrictedOrigin.empty()
- 		? L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses"
+ 		? L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses,"
+ 			L"FileChooserMinWindowSize"
  		: L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses,"
- 			L"msSmartScreenProtection "
+ 			L"FileChooserMinWindowSize,msSmartScreenProtection "
  			L"--force-webrtc-ip-handling-policy=disable_non_proxied_udp "
  			L"--mute-audio");
 +	// TGMusic: through the proxy of Telegram (the tunnel), where the sites
@@ -31,10 +32,10 @@ index 9da1886..3e09494 100644
  		_keepActiveTimer.callEach(kKeepActiveInterval);
  	}
 diff --git a/webview/webview_embed.cpp b/webview/webview_embed.cpp
-index a141f24..7ef5465 100644
+index fe6b55a..a955663 100644
 --- a/webview/webview_embed.cpp
 +++ b/webview/webview_embed.cpp
-@@ -550,6 +550,20 @@ Fn<DataResult(DataRequest)> Window::dataRequestHandler() const {
+@@ -560,6 +560,20 @@ Fn<DataResult(DataRequest)> Window::dataRequestHandler() const {
  	};
  }
  
@@ -56,10 +57,10 @@ index a141f24..7ef5465 100644
  	const auto unsupported = [&] {
  		LOG(("Unsupported range header: ")
 diff --git a/webview/webview_interface.h b/webview/webview_interface.h
-index 3b33dcf..5cedcba 100644
+index 33ac6f8..15fa70d 100644
 --- a/webview/webview_interface.h
 +++ b/webview/webview_interface.h
-@@ -225,4 +225,9 @@ void ClearStorageDataByToken(const std::string &token);
+@@ -227,4 +227,9 @@ void ClearStorageDataByToken(const std::string &token);
  [[nodiscard]] bool DeferTemporaryStorageRemoval(const QString &path);
  void ClearStaleTemporaryStorage();
  

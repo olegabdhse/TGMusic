@@ -11,11 +11,11 @@ struct GeoPointLocation;
 
 #include "base/algorithm.h"
 #include "data/data_location.h"
+#include "history/history_location_manager.h"
 #include "iv/markdown/iv_markdown_prepare_links.h"
 #include "iv/markdown/iv_markdown_prepare_serialize.h"
 #include "lang/lang_keys.h"
 #include "ui/basic_click_handlers.h"
-#include "history/history_location_manager.h"
 
 #include <algorithm>
 #include <limits>
@@ -313,7 +313,6 @@ void AppendCanonicalNativeIvRichText(
 	auto buttons = std::vector<InlineLinkButtonSpan>();
 	if (!state->editMode && TextHasInlineLinkButton(canonical)) {
 		const auto &runtime = state->result.mediaRuntime;
-		const auto quotable = IsQuotableNativeContent(state->result);
 		auto replacements = std::vector<PreparedTextReplacement>();
 		auto labelDates = std::vector<PreparedTextReplacement>();
 		spliced = canonical;
@@ -323,8 +322,8 @@ void AppendCanonicalNativeIvRichText(
 			runtime
 				? runtime->textContext().formattedDateFactory
 				: Ui::Text::FormattedDateFactory(),
-			quotable ? &replacements : nullptr,
-			quotable ? &labelDates : nullptr);
+			&replacements,
+			&labelDates);
 		if (!replacements.empty()) {
 			state->result.linkSplices.push_back({
 				.source = &text.text,

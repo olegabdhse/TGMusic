@@ -15,6 +15,7 @@ TG Check: the side rail that replaces the vertical folders column.
 #include <QtGui/QKeyEvent>
 #include "base/event_filter.h"
 #include "api/api_updates.h"
+#include "api/api_news_feed.h"
 #include "window/window_ghost.h"
 #include "window/window_activity.h"
 #include "window/window_connection.h"
@@ -498,6 +499,20 @@ void RefreshTitleColors() {
 
 } // namespace
 
+struct NewsShown {
+	not_null<SessionController*> session;
+	bool shown = false;
+};
+
+[[nodiscard]] rpl::event_stream<NewsShown> &NewsShownStream() {
+	static auto result = rpl::event_stream<NewsShown>();
+	return result;
+}
+
+void NotifyNewsShown(not_null<SessionController*> session, bool shown) {
+	NewsShownStream().fire({ session, shown });
+}
+
 SectionsRail::SectionsRail(
 	not_null<Ui::RpWidget*> parent,
 	not_null<SessionController*> session)
@@ -509,6 +524,7 @@ SectionsRail::SectionsRail(
 , _chats(&_outer, Title(Window::Tr(u"Чаты"_q)), Rail().button)
 , _profile(&_outer, Title(Window::Tr(u"Профиль"_q)), Rail().button)
 , _music(&_outer, Title(Window::Tr(u"Музыка"_q)), Rail().button)
+, _news(&_outer, Title(Window::Tr(u"Новости"_q)), Rail().button)
 , _userpic(std::make_unique<RailUserpic>(&_profile, &session->session()))
 , _settings(std::make_unique<RailGearButton>(&_outer))
 , _proxy(std::make_unique<RailProxyButton>(&_outer)) {
@@ -633,7 +649,7 @@ void SectionsRail::setup() {
 		}
 		RefreshRailColors(Rail());
 		_outer.update();
-		for (const auto button : { &_menu, &_chats, &_profile, &_music }) {
+		for (const auto button : { &_menu, &_chats, &_profile, &_music, &_news }) {
 			button->update();
 		}
 	}, _outer.lifetime());
@@ -657,6 +673,7 @@ void SectionsRail::setup() {
 	_chats.setClickedCallback([=] { open(Section::Chats); });
 	_profile.setClickedCallback([=] { open(Section::Profile); });
 	_music.setClickedCallback([=] { open(Section::Music); });
+	_news.setClickedCallback([=] { open(Section::News); });
 	_settings->setClickedCallback([=] {
 		ToggleSettingsDrawer(_session);
 	});
@@ -679,11 +696,12 @@ void SectionsRail::setup() {
 		if (key && (MusicPageShown(_session) || ProfilePageShown(_session))) {
 			HideMusicPage(_session);
 			HideProfilePage(_session);
-			setActive(Section::Chats);
+			setActive(_newsShown ? Section::News : Section::Chats);
 		}
 	}, _outer.lifetime());
 	setupChatsBadge();
 	setupMainMenuIcon();
+	setupNews();
 	// The ghost mode keeps you offline in this account.
 	Ghost::Attach(&_session->session());
 	// The online times of the contacts, for their maps of activity.
@@ -738,7 +756,10 @@ void SectionsRail::layout(int height) {
 	const auto inset = style::ConvertScale(10);
 	const auto width = card.width();
 	auto top = card.y() + inset;
-	for (const auto button : { &_menu, &_chats, &_profile, &_music }) {
+	for (const auto button : { &_menu, &_chats, &_profile, &_music, &_news }) {
+		if (button == &_news && !_newsAvailable) {
+			continue;
+		}
 		button->resizeToWidth(width);
 		button->move(card.x(), top);
 		top += button->height();
@@ -802,10 +823,43 @@ void SectionsRail::setupMainMenuIcon() {
 	}, _outer.lifetime());
 }
 
+void SectionsRail::setupNews() {
+	_news.setIconOverride(
+		Ui::LookupFilterIcon(Ui::FilterIcon::Channels).normal,
+		Ui::LookupFilterIcon(Ui::FilterIcon::Channels).active);
+	_news.hide();
+	// They open from the main menu and close by themselves too.
+	NewsShownStream().events(
+	) | rpl::filter([=](const NewsShown &update) {
+		return (update.session == _session);
+	}) | rpl::on_next([=](const NewsShown &update) {
+		_newsShown = update.shown;
+		if (update.shown) {
+			HideMusicPage(_session);
+			HideProfilePage(_session);
+			setActive(Section::News);
+		} else if (_active == Section::News) {
+			setActive(Section::Chats);
+		}
+	}, _outer.lifetime());
+	// Not in every account: Telegram decides who has them.
+	Api::NewsAvailableValue(
+		&_session->session()
+	) | rpl::on_next([=](bool available) {
+		_newsAvailable = available;
+		_news.setVisible(available);
+		if (!available && _active == Section::News) {
+			setActive(Section::Chats);
+		}
+		layout(_parent->height());
+	}, _outer.lifetime());
+}
+
 not_null<Ui::SideBarButton*> SectionsRail::sectionButton(Section section) {
 	switch (section) {
 	case Section::Profile: return &_profile;
 	case Section::Music: return &_music;
+	case Section::News: return &_news;
 	case Section::Chats: break;
 	}
 	return &_chats;
@@ -813,7 +867,11 @@ not_null<Ui::SideBarButton*> SectionsRail::sectionButton(Section section) {
 
 void SectionsRail::setActive(Section section) {
 	_active = section;
-	for (const auto each : { Section::Chats, Section::Profile, Section::Music }) {
+	for (const auto each : {
+			Section::Chats,
+			Section::Profile,
+			Section::Music,
+			Section::News }) {
 		sectionButton(each)->setActive(each == section);
 	}
 	_userpic->setActive(section == Section::Profile);
@@ -824,6 +882,7 @@ void SectionsRail::open(Section section) {
 	case Section::Chats:
 		HideMusicPage(_session);
 		HideProfilePage(_session);
+		_session->closeNews();
 		_session->clearSectionStack();
 		break;
 	case Section::Profile:
@@ -834,6 +893,14 @@ void SectionsRail::open(Section section) {
 	case Section::Music:
 		HideProfilePage(_session);
 		ShowMusicPage(_session);
+		break;
+	case Section::News:
+		// The news of Telegram, in the place of the list of chats.
+		HideMusicPage(_session);
+		HideProfilePage(_session);
+		_session->openNews();
+		// They may be open in another window already.
+		section = _newsShown ? Section::News : Section::Chats;
 		break;
 	}
 	setActive(section);

@@ -23,6 +23,7 @@ public class NotificationsService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        TgBackground.start(this); // TG Check
         return START_STICKY;
     }
 
@@ -33,6 +34,7 @@ public class NotificationsService extends Service {
 
     public void onDestroy() {
         super.onDestroy();
+        TgBackground.stopped();
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
         if (preferences.getBoolean("pushService", true)) {
             Intent intent = new Intent("org.telegram.start");

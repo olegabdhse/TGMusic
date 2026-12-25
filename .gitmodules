@@ -81,19 +81,13 @@
 	url = https://github.com/google/cld3.git
 [submodule "desktop/Telegram/ThirdParty/libprisma"]
 	path = desktop/Telegram/ThirdParty/libprisma
-	url = https://github.com/desktop-app/libprisma.git
+	url = https://github.com/TelegramMessenger/libprisma.git
 [submodule "desktop/Telegram/ThirdParty/xdg-desktop-portal"]
 	path = desktop/Telegram/ThirdParty/xdg-desktop-portal
 	url = https://github.com/flatpak/xdg-desktop-portal.git
 [submodule "desktop/Telegram/lib_translate"]
 	path = desktop/Telegram/lib_translate
 	url = https://github.com/desktop-app/lib_translate
-[submodule "desktop/Telegram/ThirdParty/cmark-gfm"]
-	path = desktop/Telegram/ThirdParty/cmark-gfm
-	url = https://github.com/desktop-app/cmark-gfm.git
-[submodule "desktop/Telegram/ThirdParty/MicroTeX"]
-	path = desktop/Telegram/ThirdParty/MicroTeX
-	url = https://github.com/desktop-app/MicroTeX.git
 [submodule "desktop/Telegram/ThirdParty/TooManyCooks"]
 	path = desktop/Telegram/ThirdParty/TooManyCooks
 	url = https://github.com/tzcnt/TooManyCooks.git
@@ -112,6 +106,12 @@
 [submodule "desktop/Telegram/ThirdParty/widget-sandbox"]
 	path = desktop/Telegram/ThirdParty/widget-sandbox
 	url = https://github.com/TelegramMessenger/widget-sandbox.git
+[submodule "desktop/Telegram/ThirdParty/nova-safe"]
+	path = desktop/Telegram/ThirdParty/nova-safe
+	url = https://github.com/TelegramMessenger/nova-safe.git
+[submodule "desktop/Telegram/ThirdParty/patches"]
+	path = desktop/Telegram/ThirdParty/patches
+	url = https://github.com/desktop-app/patches.git
 [submodule "android/TMessagesProj/jni/tlottie"]
 	path = android/TMessagesProj/jni/tlottie
 	url = https://github.com/dkaraush/tlottie.git
@@ -179,7 +179,7 @@
 	path = android/TMessagesProj/jni/tinyasr
 	url = https://github.com/dkaraush/tinyasr.git
 [submodule "android/TMessagesProj/jni/twidget/nova"]
-	path = android/TMessagesProj/jni/twidget/nova
+	path = android/TMessagesProj/jni/twidget/nova-safe
 	url = https://github.com/TelegramMessenger/nova-safe.git
 	branch = tdesktop-perf
 [submodule "android/TMessagesProj/jni/voip/webrtc"]
@@ -195,3 +195,6 @@
 [submodule "android/TMessagesProj/jni/third_party/sqlite"]
 	path = android/TMessagesProj/jni/third_party/sqlite
 	url = https://github.com/sqlite/sqlite.git
+[submodule "android/TMessagesProj/jni/mtproto-engine"]
+	path = android/TMessagesProj/jni/mtproto-engine
+	url = https://github.com/TelegramMessenger/mtproto-engine.git

@@ -58,4 +58,23 @@ void GetLarge(
 // or the music note on a gradient when there is no cover yet.
 void Paint(QPainter &p, QRect rect, const QImage &cover, int radius);
 
+// A place of what is still loading: a quiet shape with a soft light running
+// over it. It repaints only itself, and only while it is painted.
+void PaintSkeleton(
+	QPainter &p,
+	QRect rect,
+	int radius,
+	not_null<QWidget*> widget,
+	std::optional<QColor> color = std::nullopt);
+
+// A cover that is still looked for shows the running light for its first
+// seconds (key: the song), then the usual picture of no cover.
+void PaintLoading(
+	QPainter &p,
+	QRect rect,
+	const QImage &cover,
+	int radius,
+	const QString &key,
+	not_null<QWidget*> widget);
+
 } // namespace Window::MusicCovers

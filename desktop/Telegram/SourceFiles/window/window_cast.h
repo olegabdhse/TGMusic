@@ -72,6 +72,9 @@ struct RemoteState {
 	bool starting = false;
 	// v2.1: the volume of the songs on the host (0..1), -1 while unknown.
 	double volume = -1.;
+	// Just linked, the first state of the host is on its way: the players
+	// show the shapes of what comes, not an empty place.
+	bool waiting = false;
 
 	[[nodiscard]] bool valid() const {
 		return (index >= 0) && (index < int(queue.size()));

@@ -1,4 +1,9 @@
 {
+  "Работа в фоне": "Travail en arrière-plan",
+  "Оставаться на связи": "Rester connecté",
+  "Не ограничивать батарею": "Ne pas limiter la batterie",
+  "Разрешить автозапуск": "Autoriser le démarrage auto",
+  "Удалённое сообщение сохранится, только если успело прийти на телефон. Поэтому TGMusic остаётся на связи и показывает тихое уведомление. Если телефон закрывает приложение сам, разрешите автозапуск и снимите ограничение батареи.": "Un message supprimé n'est gardé que s'il est arrivé sur le téléphone. TGMusic reste donc connecté et affiche une notification silencieuse. Si le téléphone ferme l'application, autorisez le démarrage automatique et levez la limite de batterie.",
   "Открыть в приложении": "Ouvrir dans l'application",
   "Цвета приложения TGMusic: обычная гамма и тёмная.": "Les couleurs de l'application TGMusic : normales et sombres.",
   "Тёмная": "Sombre",
@@ -394,6 +399,7 @@
   "Других открытых устройств нет. Откройте TGMusic на телефоне или компьютере с этим же аккаунтом.": "Aucun autre appareil ouvert. Ouvrez TGMusic sur un téléphone ou un ordinateur avec ce même compte.",
   "Включить здесь?": "Lire ici ?",
   "Нет": "Non",
+  "Играет в %1": "Lecture dans %1",
   "Играет на %1": "Lecture sur %1",
   "Включается на %1": "Démarrage sur %1",
   "Управляет %1": "Contrôlé par %1",
@@ -464,5 +470,18 @@
   "Добавлено: %1": "Ajouté : %1",
   "Добавлено песен: %1": "Titres ajoutés : %1",
   "Не удалось добавить песню.": "Impossible d'ajouter le titre.",
-  "Продлить ту подписку": "Renouveler cet abonnement"
+  "Продлить ту подписку": "Renouveler cet abonnement",
+  "VK Музыка": "VK Musique",
+  "Играло на телефоне": "Écouté sur le téléphone",
+  "Музыка с телефона": "Musique du téléphone",
+  "Сохранять песни из других приложений": "Enregistrer les morceaux des autres applis",
+  "Android показывает, что играет в других приложениях, только с доступом к уведомлениям. Откроются настройки: включите доступ для TGMusic. Сами уведомления не читаются, данные остаются на телефоне.": "Android ne montre ce que jouent les autres applis qu'avec l'accès aux notifications. Les réglages vont s'ouvrir : activez l'accès pour TGMusic. Les notifications ne sont pas lues, les données restent sur le téléphone.",
+  "Если переключатель серый: настройки телефона → Приложения → TGMusic → ⋮ → «Разрешить ограниченные настройки».": "Si l'interrupteur est gris : réglages du téléphone → Applications → TGMusic → ⋮ → « Autoriser les paramètres restreints ».",
+  "Песня, которую вы слушали полминуты в Spotify, Яндекс Музыке, YouTube и других приложениях, попадёт в плейлист этого приложения на странице музыки.": "Un morceau écouté une demi-minute dans Spotify, Yandex Music, YouTube ou une autre appli ira dans la playlist de cette appli sur la page de musique.",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dance",
+  "Электронная": "Électronique",
+  "В ваших чатах пока нет музыки": "Pas encore de musique dans vos chats"
 }

@@ -492,7 +492,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
     }
 
     private static boolean remote() {
-        return MusicCast.getInstance().getRole() == MusicCast.REMOTE;
+        return MusicCast.getInstance().isElsewhere();
     }
 
     // a cover of a song of the host was found
@@ -506,9 +506,9 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         if (!closing) forYouStrip.onMusicChanged(); // the host's "For you" came, or ours is back
         final MusicCast cast = MusicCast.getInstance();
         final int role = cast.getRole();
-        castRow.setVisibility(role == MusicCast.IDLE ? View.GONE : View.VISIBLE);
-        if (role == MusicCast.REMOTE) {
-            castText.setText(TgLang.tr(cast.isRemotePending() ? "Включается на %1" : "Играет на %1", cast.getPeerName()));
+        castRow.setVisibility(role == MusicCast.IDLE && !cast.isDevice() ? View.GONE : View.VISIBLE);
+        if (cast.isElsewhere()) {
+            castText.setText(cast.getElsewhereText());
             castAction.setVisibility(View.GONE);
         } else if (role == MusicCast.HOST) {
             castText.setText(TgLang.tr("Управляет %1", cast.getPeerName()));
@@ -655,7 +655,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         starting.setStarting(pending, true);
         smallStarting.setStarting(pending, true);
         seekLine.setStarting(pending ? cast.getPendingStarted() : 0);
-        castText.setText(pending ? TgLang.tr("Включается на %1", cast.getPeerName()) : TgLang.tr("Играет на %1", cast.getPeerName()));
+        castText.setText(cast.getElsewhereText());
         final MusicHub hub = hub();
         final String known = song != null ? hub.coverFor(song.track()) : null;
         final String key = song != null ? song.artist + "|" + song.title + "|" + known : "";
@@ -686,7 +686,9 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
         }
         duration.setText(AndroidUtilities.formatShortDuration(cast.getRemoteDuration()));
         playDrawable.setPause(cast.isRemotePlaying(), true);
-        heart.setVisibility(View.VISIBLE);
+        // another app: it has no heart and no repeat for us (the places stay, the buttons do not move)
+        heart.setVisibility(cast.isDevice() ? View.INVISIBLE : View.VISIBLE);
+        repeatButton.setVisibility(cast.isDevice() ? View.INVISIBLE : View.VISIBLE);
         heart.setFilled(cast.isRemoteLiked());
         heart.setColor(cast.isRemoteLiked() ? LIKED : 0xFFFFFFFF);
         nextButton.setVisibility(View.VISIBLE);
@@ -712,6 +714,7 @@ public class MusicFullPlayer extends Dialog implements NotificationCenter.Notifi
             artist.setAlpha(1f);
             artist.setTranslationY(0);
             heart.setVisibility(View.VISIBLE);
+            repeatButton.setVisibility(View.VISIBLE);
             nextButton.setAlpha(1f);
             if (previousButton != null) previousButton.setAlpha(1f);
         }

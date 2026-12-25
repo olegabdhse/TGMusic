@@ -19,6 +19,7 @@ TG Check: the branches of drafts in a chat, see window_drafts.h.
 #include "data/data_todo_list.h"
 #include "history/view/history_view_cursor_state.h"
 #include "data/data_photo.h"
+#include "media/media_video_encode.h"
 #include "data/data_poll.h"
 #include "data/data_media_types.h"
 #include "iv/iv_data.h"
@@ -146,6 +147,7 @@ struct Store {
 	base::flat_map<FullMsgId, std::tuple<PeerId, int, int>> previewItems;
 	rpl::event_stream<PeerId> changes;
 	rpl::event_stream<PeerId> blocked;
+	base::flat_set<QString> making; // The edited videos being written.
 	bool sending = false;
 };
 
@@ -202,6 +204,9 @@ void Save(PeerId peer) {
 	for (const auto &draft : drafts) {
 		auto parts = QJsonArray();
 		for (const auto &part : draft.parts) {
+			if (store.making.contains(part.path)) {
+				continue; // No file yet, saved when it is written.
+			}
 			parts.push_back(QJsonObject{
 				{ u"kind"_q, int(part.kind) },
 				{ u"text"_q, part.text.text },
@@ -349,6 +354,88 @@ void Changed(PeerId peer) {
 	return target;
 }
 
+[[nodiscard]] bool EditedVideo(const std::shared_ptr<FilePrepareResult> &file) {
+	return file->videoSource || file->animationJob;
+}
+
+[[nodiscard]] bool StillMaking(const Draft &draft, const std::vector<int> &indices) {
+	return ranges::any_of(indices, [&](int index) {
+		return Instance().making.contains(draft.parts[index].path);
+	});
+}
+
+[[nodiscard]] QString EditedVideoPath(
+		const std::shared_ptr<FilePrepareResult> &file) {
+	QDir().mkpath(FilesFolder());
+	const auto name = QFileInfo(file->filename).completeBaseName();
+	return FilesFolder()
+		+ QString::number(base::RandomValue<uint32>(), 16)
+		+ '_'
+		+ (name.isEmpty() ? u"video"_q : name)
+		+ u".mp4"_q;
+}
+
+void Replay(
+	not_null<History*> history,
+	int draftId,
+	const std::vector<int> &indices,
+	bool send);
+
+// A video cut or changed in the editor: Telegram applies that only while
+// uploading, the draft must keep the result, never the original.
+void MakeEditedVideo(
+		not_null<History*> history,
+		int draftId,
+		const std::shared_ptr<FilePrepareResult> &file,
+		const QString &path) {
+	const auto peer = history->peer->id;
+	const auto weak = base::make_weak(&history->session());
+	crl::async([=] {
+		auto ready = false;
+		if (const auto job = file->animationJob) {
+			const auto result = Media::Encode::Run(Media::Encode::Job(*job));
+			auto out = QFile(path);
+			ready = !result.empty()
+				&& out.open(QIODevice::WriteOnly)
+				&& (out.write(result.bytes) == result.bytes.size());
+		} else {
+			const auto result = Media::Encode::TranscodeVideo(
+				*file->videoSource);
+			ready = !result.empty() && QFile::rename(result.path, path);
+			if (!ready && !result.empty()) {
+				QFile::remove(result.path);
+			}
+		}
+		crl::on_main([=] {
+			auto &store = Instance();
+			store.making.remove(path);
+			const auto draft = FindDraft(peer, draftId);
+			const auto i = draft
+				? ranges::find(draft->parts, path, &Part::path)
+				: std::vector<Part>::iterator();
+			if (!draft || i == end(draft->parts)) {
+				QFile::remove(path); // Removed from the draft meanwhile.
+				return;
+			}
+			LOG(("TG Check drafts: an edited video %1"
+				).arg(ready ? u"written"_q : u"failed"_q));
+			if (!ready) {
+				QFile::remove(path);
+				draft->parts.erase(i);
+				Changed(peer);
+				store.blocked.fire_copy(peer);
+				return;
+			}
+			const auto index = int(i - begin(draft->parts));
+			Changed(peer);
+			if (const auto session = weak.get()) {
+				// Prepared again from the written file for the preview.
+				Replay(session->data().history(peer), draftId, { index }, false);
+			}
+		});
+	});
+}
+
 // The length and the wave of a voice / video message from its document.
 void ReadAudio(const MTPDocument &document, Part &part) {
 	document.match([&](const MTPDdocument &data) {
@@ -456,15 +543,17 @@ bool CaptureFile(
 	if (!draft) {
 		return false;
 	}
+	const auto edited = EditedVideo(file);
 	auto part = Part{
 		.kind = Part::Kind::Media,
 		.text = file->caption,
-		.path = KeepFile(file),
+		.path = edited ? EditedVideoPath(file) : KeepFile(file),
 		.type = file->type,
 		.spoiler = file->spoiler,
 		.prepared = file,
 	};
 	if (part.path.isEmpty()) {
+		store.blocked.fire_copy(peer);
 		return true; // Taken anyway: never to the chat in the draft mode.
 	}
 	if (const auto album = file->album.lock()) {
@@ -473,7 +562,14 @@ bool CaptureFile(
 	if (part.type == SendMediaType::Audio || part.type == SendMediaType::Round) {
 		ReadAudio(file->document, part);
 	}
+	const auto path = part.path;
+	if (edited) {
+		store.making.emplace(path);
+	}
 	PutPart(peer, draft, std::move(part));
+	if (edited) {
+		MakeEditedVideo(history, draft->id, file, path);
+	}
 	LOG(("TG Check drafts: a file kept in the draft (type %1)").arg(int(file->type)));
 	Changed(peer);
 	return true;
@@ -640,6 +736,7 @@ void Replay(
 			documentWaveformDecode(first.waveform),
 			first.duration,
 			(first.type == SendMediaType::Round),
+			nullptr, // The kept file is cut already.
 			action);
 		return;
 	}
@@ -1419,7 +1516,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *e) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		_hits.clear();
 		{
@@ -2117,6 +2214,13 @@ void Panel::refresh() {
 				}
 				const auto id = draft->id;
 				for (const auto &group : Groups(*draft)) {
+					if (StillMaking(*draft, group)) {
+						_controller->showToast(
+							Tr(u"Видео ещё готовится, подождите немного"_q));
+						return;
+					}
+				}
+				for (const auto &group : Groups(*draft)) {
 					SendPart(_history, id, group);
 				}
 				auto &drafts = Load(peer);
@@ -2137,6 +2241,11 @@ void Panel::refresh() {
 				}
 				for (const auto &group : Groups(*draft)) {
 					if (group.front() == first) {
+						if (StillMaking(*draft, group)) {
+							_controller->showToast(
+								Tr(u"Видео ещё готовится, подождите немного"_q));
+							return;
+						}
 						SendPart(_history, draft->id, group);
 						for (auto k = int(group.size()) - 1; k >= 0; --k) {
 							draft->parts.erase(begin(draft->parts) + group[k]);

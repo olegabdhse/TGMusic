@@ -24,6 +24,8 @@ namespace Ui::Toast {
 struct Config;
 } // namespace Ui::Toast
 
+class History;
+
 namespace Media::View {
 struct OpenRequest;
 } // namespace Media::View
@@ -43,7 +45,10 @@ class Columns;
 class Controller final : public base::has_weak_ptr {
 public:
 	Controller();
-	Controller(SeparateId id, MsgId showAtMsgId);
+	Controller(
+		SeparateId id,
+		MsgId showAtMsgId,
+		const MessageHighlightId &highlight);
 	~Controller();
 
 	Controller(const Controller &other) = delete;
@@ -51,6 +56,8 @@ public:
 
 	void showAccount(not_null<Main::Account*> account);
 	[[nodiscard]] SeparateId id() const;
+	// TG Check: the small chat window goes on with another chat.
+	void switchChat(not_null<History*> history);
 	[[nodiscard]] bool isPrimary() const;
 
 	[[nodiscard]] not_null<::MainWindow*> widget() {
@@ -76,6 +83,7 @@ public:
 	void setupSetupEmailLock();
 	void clearSetupEmailLock();
 
+	void showLogoutOptions();
 	void showLogoutConfirmation();
 	void showPasscodeClearFailed(Fn<bool()> retry);
 
@@ -102,6 +110,7 @@ public:
 	void hideSettingsAndLayer(anim::type animated = anim::type::normal);
 	bool closeLayerByBackButton();
 	[[nodiscard]] bool isLayerShown() const;
+	[[nodiscard]] rpl::producer<bool> layerShownValue() const;
 	[[nodiscard]] rpl::producer<bool> boxShownValue() const;
 
 	template <
@@ -168,11 +177,15 @@ private:
 	explicit Controller(CreateArgs &&args);
 
 	void setupIntro(Main::Account *accountBeforeIntro, QPixmap oldContentCache);
-	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
+	void setupMain(
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight,
+		QPixmap oldContentCache);
 
 	void showAccount(
 		not_null<Main::Account*> account,
-		MsgId singlePeerShowAtMsgId);
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight);
 	void setupSideBar();
 	void sideBarChanged();
 

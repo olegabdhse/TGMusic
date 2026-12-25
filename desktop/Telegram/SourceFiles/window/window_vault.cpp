@@ -3,12 +3,16 @@ TG Check: the vault of the deleted and edited messages (see the header).
 */
 #include "window/window_vault.h"
 #include "window/window_lang.h"
+#include "window/window_drafts.h"
 
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
 #include "ui/chat/chat_style.h"
 #include "data/data_peer.h"
+#include "data/data_peer_id.h"
+#include "base/debug_log.h"
+#include "lang/lang_keys.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
 #include "base/unixtime.h"
@@ -16,6 +20,8 @@ TG Check: the vault of the deleted and edited messages (see the header).
 #include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/buttons.h"
+#include "ui/wrap/vertical_layout.h"
 #include "ui/abstract_button.h"
 #include "ui/painter.h"
 #include "ui/vertical_list.h"
@@ -29,7 +35,13 @@ TG Check: the vault of the deleted and edited messages (see the header).
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
+
+#include <QtCore/QDataStream>
+
+#include <crl/crl_queue.h>
+#include <map>
 
 #include <windows.h>
 #include <dpapi.h>
@@ -39,8 +51,9 @@ TG Check: the vault of the deleted and edited messages (see the header).
 namespace Window::Vault {
 namespace {
 
-constexpr auto kMaxDeletedPerChat = 500;
 constexpr auto kMaxEditsPerMessage = 20;
+constexpr auto kSeenBytesMax = 1024 * 1024; // Of one message.
+constexpr auto kSeenInPiece = 200;
 
 [[nodiscard]] int Px(int value) {
 	return style::ConvertScale(value);
@@ -80,6 +93,35 @@ struct Chat {
 	bool dirty = false;
 };
 
+// A message that came, see Arrived().
+struct Seen {
+	uint64 user = 0;
+	PeerId peer = 0;
+	MsgId id = 0;
+	TimeId date = 0;
+	QByteArray tl;
+};
+
+using SeenKey = std::tuple<uint64, uint64, int64>; // user, channel or 0, id.
+
+[[nodiscard]] SeenKey KeyOf(uint64 user, PeerId peer, MsgId id) {
+	return { user, peerIsChannel(peer) ? uint64(peer.value) : 0, id.bare };
+}
+
+// Nothing is thrown away by the time or the count, so only the place of a
+// message in the file is in the memory.
+struct SeenStore {
+	std::map<SeenKey, int64> places; // The start of its piece in the file.
+	std::map<SeenKey, Seen> fresh; // Not on the disk yet.
+	std::vector<Fn<void()>> waiting; // Until the file is read.
+	int64 lastFrom = -1; // The piece read last.
+	std::vector<Seen> lastList;
+	bool started = false;
+	bool ready = false;
+	base::Timer *timer = nullptr;
+	crl::queue *files = nullptr; // Lives till the end of the process.
+};
+
 struct State {
 	base::flat_map<PeerId, Chat> chats;
 	// The deleted ones still shown in the feed (this run of the app).
@@ -87,6 +129,7 @@ struct State {
 	// Not a static QObject: those die after the application at the exit.
 	base::Timer *saveTimer = nullptr;
 	std::optional<bool> enabled;
+	SeenStore seen;
 };
 
 [[nodiscard]] State &Current() {
@@ -94,27 +137,36 @@ struct State {
 	return result;
 }
 
+void StartSeen();
+
 void SaveDirty() {
+	StartSeen(); // The files are written on its queue.
 	QDir().mkpath(Folder());
 	for (auto &[peer, chat] : Current().chats) {
 		if (!chat.dirty) {
 			continue;
 		}
 		chat.dirty = false;
+		Current().seen.files->async([
+			path = FileFor(peer),
+			list = chat.deleted,
+			changes = chat.edits] {
 		auto deleted = QJsonArray();
-		for (const auto &d : chat.deleted) {
+		for (const auto &d : list) {
 			deleted.push_back(QJsonObject{
 				{ u"id"_q, double(d.id.bare) },
 				{ u"from"_q, d.from },
 				{ u"text"_q, d.text },
 				{ u"date"_q, double(d.date) },
 				{ u"deleted"_q, double(d.deletedAt) },
+				{ u"user"_q, QString::number(d.user) },
+				{ u"tl"_q, QString::fromLatin1(d.tl.toBase64()) },
 			});
 		}
 		auto edits = QJsonObject();
-		for (const auto &[id, list] : chat.edits) {
+		for (const auto &[id, texts] : changes) {
 			auto versions = QJsonArray();
-			for (const auto &e : list) {
+			for (const auto &e : texts) {
 				versions.push_back(QJsonObject{
 					{ u"at"_q, double(e.at) },
 					{ u"text"_q, e.text },
@@ -126,10 +178,13 @@ void SaveDirty() {
 			{ u"deleted"_q, deleted },
 			{ u"edits"_q, edits },
 		}).toJson(QJsonDocument::Compact);
-		auto file = QFile(FileFor(peer));
-		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-			file.write(Protect(json, true));
+		const auto closed = Protect(json, true);
+		auto file = QSaveFile(path); // Whole or not at all.
+		if (!closed.isEmpty() && file.open(QIODevice::WriteOnly)) {
+			file.write(closed);
+			file.commit();
 		}
+		});
 	}
 }
 
@@ -140,6 +195,7 @@ void ScheduleSave() {
 		// The rest is written before the quit.
 		QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
 			SaveDirty();
+			Current().seen.files->sync([] {});
 		});
 	}
 	if (!state.saveTimer->isActive()) {
@@ -166,6 +222,8 @@ void ScheduleSave() {
 			.text = o.value(u"text"_q).toString(),
 			.date = TimeId(o.value(u"date"_q).toDouble()),
 			.deletedAt = TimeId(o.value(u"deleted"_q).toDouble()),
+			.user = o.value(u"user"_q).toString().toULongLong(),
+			.tl = QByteArray::fromBase64(o.value(u"tl"_q).toString().toLatin1()),
 		});
 	}
 	const auto edits = json.value(u"edits"_q).toObject();
@@ -180,6 +238,231 @@ void ScheduleSave() {
 		}
 	}
 	return chat;
+}
+
+// ---------------------------------------------------- The messages that came.
+
+// Encrypted pieces one after another: a new piece is only appended, the
+// whole file is written again rarely (when it is read at the start).
+[[nodiscard]] QString SeenFile() {
+	return Folder() + u"/seen.bin"_q;
+}
+
+[[nodiscard]] QByteArray SeenPiece(const std::vector<Seen> &list) {
+	auto raw = QByteArray();
+	{
+		auto stream = QDataStream(&raw, QIODevice::WriteOnly);
+		stream.setVersion(QDataStream::Qt_5_15);
+		for (const auto &one : list) {
+			stream
+				<< quint64(one.user)
+				<< quint64(one.peer.value)
+				<< qint64(one.id.bare)
+				<< qint32(one.date)
+				<< one.tl;
+		}
+	}
+	const auto closed = Protect(raw, true);
+	auto result = QByteArray();
+	if (!closed.isEmpty()) {
+		auto stream = QDataStream(&result, QIODevice::WriteOnly);
+		stream.setVersion(QDataStream::Qt_5_15);
+		stream << closed;
+	}
+	return result;
+}
+
+// On the queue of the files. Returns where the piece starts, -1: failed.
+[[nodiscard]] int64 AppendSeen(const std::vector<Seen> &list) {
+	const auto piece = SeenPiece(list);
+	QDir().mkpath(Folder());
+	auto file = QFile(SeenFile());
+	if (piece.isEmpty()
+		|| !file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+		return -1;
+	}
+	const auto from = int64(file.size());
+	if (file.write(piece) != piece.size() || !file.flush()) {
+		file.resize(from); // The pieces after a broken one are not read.
+		return -1;
+	}
+	return from;
+}
+
+// The next piece of the file; false at its end.
+[[nodiscard]] bool ReadPiece(QFile &file, std::vector<Seen> &result) {
+	result.clear();
+	auto closed = QByteArray();
+	{
+		auto stream = QDataStream(&file);
+		stream.setVersion(QDataStream::Qt_5_15);
+		stream >> closed;
+		if (stream.status() != QDataStream::Ok) {
+			return false; // The end, or cut by a power loss.
+		}
+	}
+	const auto raw = Protect(closed, false);
+	auto inner = QDataStream(raw);
+	inner.setVersion(QDataStream::Qt_5_15);
+	while (!inner.atEnd()) {
+		auto user = quint64();
+		auto peer = quint64();
+		auto id = qint64();
+		auto date = qint32();
+		auto tl = QByteArray();
+		inner >> user >> peer >> id >> date >> tl;
+		if (inner.status() != QDataStream::Ok) {
+			break;
+		}
+		result.push_back({
+			.user = user,
+			.peer = PeerId(PeerIdHelper{ peer }),
+			.id = MsgId(id),
+			.date = date,
+			.tl = tl,
+		});
+	}
+	return true;
+}
+
+[[nodiscard]] std::map<SeenKey, int64> ReadPlaces() {
+	auto result = std::map<SeenKey, int64>();
+	auto file = QFile(SeenFile());
+	if (!file.open(QIODevice::ReadWrite)) {
+		return result;
+	}
+	auto list = std::vector<Seen>();
+	auto from = int64(0);
+	while (from < file.size() && ReadPiece(file, list)) {
+		for (const auto &one : list) {
+			// A changed message is there twice, the last one counts.
+			result[KeyOf(one.user, one.peer, one.id)] = from;
+		}
+		from = file.pos();
+	}
+	if (from < file.size()) {
+		file.resize(from); // The cut tail: new pieces go after whole ones.
+	}
+	return result;
+}
+
+void FlushSeen() {
+	auto &seen = Current().seen;
+	if (seen.fresh.empty() || !seen.files) {
+		return;
+	}
+	auto list = std::vector<Seen>();
+	const auto send = [&] {
+		seen.files->async([list = base::take(list)] {
+			const auto from = AppendSeen(list);
+			crl::on_main([=] {
+				auto &seen = Current().seen;
+				for (const auto &one : list) {
+					const auto key = KeyOf(one.user, one.peer, one.id);
+					const auto i = seen.fresh.find(key);
+					if (i == end(seen.fresh)) {
+						continue; // Everything was removed meanwhile.
+					}
+					if (from >= 0) {
+						seen.places[key] = from;
+					}
+					if (i->second.tl == one.tl) {
+						seen.fresh.erase(i); // Else changed again.
+					}
+				}
+			});
+		});
+	};
+	for (const auto &[key, one] : seen.fresh) {
+		list.push_back(one);
+		if (list.size() == kSeenInPiece) {
+			send();
+		}
+	}
+	if (!list.empty()) {
+		send();
+	}
+}
+
+void StartSeen() {
+	auto &seen = Current().seen;
+	if (seen.started) {
+		return;
+	}
+	seen.started = true;
+	seen.files = new crl::queue();
+	seen.timer = new base::Timer(FlushSeen);
+	QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
+		FlushSeen();
+		Current().seen.files->sync([] {});
+	});
+	seen.files->async([] {
+		crl::on_main([places = ReadPlaces()]() mutable {
+			auto &seen = Current().seen;
+			for (const auto &[key, from] : seen.places) {
+				places[key] = from; // Written after the file was read.
+			}
+			seen.places = std::move(places);
+			seen.ready = true;
+			LOG(("TG Check vault: %1 messages remembered").arg(seen.places.size()));
+			for (const auto &callback : base::take(seen.waiting)) {
+				callback();
+			}
+		});
+	});
+}
+
+[[nodiscard]] bool KnownSeen(uint64 user, PeerId peer, MsgId id) {
+	const auto &seen = Current().seen;
+	const auto key = KeyOf(user, peer, id);
+	return seen.fresh.contains(key) || seen.places.contains(key);
+}
+
+// Reads from the disk: only for a message that is deleted right now.
+[[nodiscard]] std::optional<Seen> FindSeen(uint64 user, PeerId peer, MsgId id) {
+	auto &seen = Current().seen;
+	const auto key = KeyOf(user, peer, id);
+	if (const auto i = seen.fresh.find(key); i != end(seen.fresh)) {
+		return i->second;
+	}
+	const auto i = seen.places.find(key);
+	if (i == end(seen.places)) {
+		return std::nullopt;
+	}
+	// Many messages deleted at once are often from one piece.
+	if (seen.lastFrom != i->second) {
+		seen.lastFrom = -1;
+		auto file = QFile(SeenFile());
+		if (!file.open(QIODevice::ReadOnly)
+			|| !file.seek(i->second)
+			|| !ReadPiece(file, seen.lastList)) {
+			return std::nullopt;
+		}
+		seen.lastFrom = i->second;
+	}
+	for (auto j = seen.lastList.rbegin(); j != seen.lastList.rend(); ++j) {
+		if (KeyOf(j->user, j->peer, j->id) == key) {
+			return *j;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] uint64 UserOf(not_null<Main::Session*> session) {
+	return session->userId().bare;
+}
+
+void AddDeleted(PeerId peer, Deleted &&one) {
+	auto &chat = ChatFor(peer);
+	const auto same = [&](const Deleted &other) {
+		return (other.id == one.id) && (!other.user || other.user == one.user);
+	};
+	if (ranges::any_of(chat.deleted, same)) {
+		return;
+	}
+	chat.deleted.push_back(std::move(one));
+	chat.dirty = true;
+	ScheduleSave();
 }
 
 [[nodiscard]] QString TextOf(not_null<HistoryItem*> item) {
@@ -214,7 +497,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(isOver() ? st::windowBgOver : st::windowBgRipple);
@@ -273,22 +556,20 @@ bool KeepDeleted(not_null<HistoryItem*> item) {
 		return false;
 	}
 	const auto peer = item->history()->peer->id;
-	auto &chat = ChatFor(peer);
+	const auto user = UserOf(&item->history()->session());
+	const auto seen = FindSeen(user, peer, item->id);
 	const auto from = item->displayFrom()
 		? item->displayFrom()->name()
 		: item->from()->name();
-	chat.deleted.push_back(Deleted{
+	AddDeleted(peer, Deleted{
 		.id = item->id,
 		.from = item->out() ? Window::Tr(u"Вы"_q) : from,
 		.text = TextOf(item),
 		.date = item->date(),
 		.deletedAt = base::unixtime::now(),
+		.user = user,
+		.tl = seen ? seen->tl : QByteArray(),
 	});
-	if (chat.deleted.size() > kMaxDeletedPerChat) {
-		chat.deleted.erase(chat.deleted.begin());
-	}
-	chat.dirty = true;
-	ScheduleSave();
 	Current().shownDeleted.emplace(item->fullId());
 	return true;
 }
@@ -297,8 +578,181 @@ bool IsDeleted(not_null<const HistoryItem*> item) {
 	return Current().shownDeleted.contains(item->fullId());
 }
 
+void Arrived(
+		not_null<Main::Session*> session,
+		const MTPMessage &message,
+		bool edited) {
+	if (!Enabled() || message.type() != mtpc_message) {
+		return;
+	}
+	StartSeen();
+	const auto &data = message.c_message();
+	const auto peer = peerFromMTP(data.vpeer_id());
+	const auto date = TimeId(data.vdate().v);
+	const auto id = MsgId(data.vid().v);
+	if (peer == session->userPeerId()) {
+		return;
+	}
+	if (peerIsChannel(peer)) {
+		const auto channel = session->data().peerLoaded(peer);
+		if (!channel || !channel->isMegagroup()) {
+			return; // The posts of the channels: too many, rarely needed.
+		}
+	}
+	auto &seen = Current().seen;
+	const auto user = UserOf(session);
+	if (!edited && KnownSeen(user, peer, id)) {
+		return;
+	}
+	auto one = Seen{
+		.user = user,
+		.peer = peer,
+		.id = id,
+		.date = date,
+		.tl = Drafts::SerializeTL(message),
+	};
+	if (one.tl.size() > kSeenBytesMax) {
+		return;
+	}
+	const auto key = KeyOf(user, peer, id);
+	seen.fresh[key] = std::move(one);
+	if (!seen.timer->isActive()) {
+		seen.timer->callOnce(3000);
+	}
+}
+
+void DeletedUnloaded(
+		not_null<Main::Session*> session,
+		PeerId channel,
+		const std::vector<MsgId> &ids) {
+	if (!Enabled() || ids.empty()) {
+		return;
+	}
+	StartSeen();
+	auto &seen = Current().seen;
+	if (!seen.ready) {
+		seen.waiting.push_back([=, weak = base::make_weak(session)] {
+			if (const auto strong = weak.get()) {
+				DeletedUnloaded(strong, channel, ids);
+			}
+		});
+		return;
+	}
+	const auto user = UserOf(session);
+	auto kept = 0;
+	for (const auto id : ids) {
+		const auto one = FindSeen(user, channel, id);
+		if (!one) {
+			continue;
+		}
+		const auto message = Drafts::DeserializeTL<MTPMessage>(one->tl);
+		if (!message || message->type() != mtpc_message) {
+			continue;
+		}
+		const auto &data = message->c_message();
+		const auto fromId = data.vfrom_id()
+			? peerFromMTP(*data.vfrom_id())
+			: one->peer;
+		const auto from = session->data().peerLoaded(fromId);
+		auto text = qs(data.vmessage());
+		if (const auto media = data.vmedia(); media && text.isEmpty()) {
+			text = (media->type() == mtpc_messageMediaPhoto)
+				? tr::lng_in_dlg_photo(tr::now)
+				: tr::lng_in_dlg_file(tr::now);
+		}
+		AddDeleted(one->peer, Deleted{
+			.id = id,
+			.from = data.is_out()
+				? Window::Tr(u"Вы"_q)
+				: from
+				? from->name()
+				: QString(),
+			.text = text,
+			.date = one->date,
+			.deletedAt = base::unixtime::now(),
+			.user = user,
+			.tl = one->tl,
+		});
+		++kept;
+	}
+	if (kept) {
+		LOG(("TG Check vault: %1 deleted messages kept, not loaded").arg(kept));
+	}
+}
+
+QVector<MTPMessage> WithDeleted(
+		not_null<History*> history,
+		const QVector<MTPMessage> &slice,
+		MsgId after,
+		MsgId before) {
+	if (!Enabled()) {
+		return slice;
+	}
+	const auto session = &history->session();
+	for (const auto &message : slice) {
+		Arrived(session, message);
+	}
+	const auto user = UserOf(session);
+	const auto peer = history->peer->id;
+	auto result = slice;
+	for (const auto &deleted : ChatFor(peer).deleted) {
+		if (deleted.tl.isEmpty()
+			|| deleted.user != user
+			|| deleted.id <= after
+			|| deleted.id >= before
+			|| ranges::contains(slice, deleted.id, IdFromMessage)) {
+			continue;
+		}
+		const auto message = Drafts::DeserializeTL<MTPMessage>(deleted.tl);
+		if (!message || message->type() != mtpc_message) {
+			continue;
+		}
+		const auto from = message->c_message().vfrom_id();
+		if (from && !session->data().peerLoaded(peerFromMTP(*from))) {
+			continue; // Nobody to show as its author, it is in the list.
+		}
+		result.push_back(*message);
+		Current().shownDeleted.emplace(FullMsgId(peer, deleted.id));
+	}
+	if (result.size() > slice.size()) {
+		ranges::sort(result, std::greater<>(), IdFromMessage);
+	}
+	return result;
+}
+
+void Forget(not_null<HistoryItem*> item) {
+	if (!Enabled() || !item->isRegular()) {
+		return;
+	}
+	const auto peer = item->history()->peer->id;
+	const auto user = UserOf(&item->history()->session());
+	auto &chat = ChatFor(peer);
+	const auto was = chat.deleted.size();
+	chat.deleted.erase(ranges::remove_if(chat.deleted, [&](const Deleted &one) {
+		return (one.id == item->id) && (!one.user || one.user == user);
+	}), end(chat.deleted));
+	if (chat.deleted.size() != was) {
+		chat.dirty = true;
+		ScheduleSave();
+	}
+}
+
+void ForgetFeed(not_null<History*> history) {
+	const auto user = UserOf(&history->session());
+	auto &chat = ChatFor(history->peer->id);
+	for (auto &one : chat.deleted) {
+		if (one.user == user && !one.tl.isEmpty()) {
+			one.tl = QByteArray(); // Only in the list of the deleted now.
+			chat.dirty = true;
+		}
+	}
+	if (chat.dirty) {
+		ScheduleSave();
+	}
+}
+
 void PaintElement(
-		Painter &p,
+		QPainter &p,
 		not_null<HistoryView::Element*> view,
 		const Ui::ChatPaintContext &context) {
 	if (!IsDeleted(view->data())) {
@@ -319,7 +773,7 @@ void PaintElement(
 	image.setDevicePixelRatio(ratio);
 	image.fill(Qt::transparent);
 	{
-		auto q = Painter(&image);
+		auto q = QPainter(&image);
 		q.translate(-clip.topLeft());
 		view->draw(q, context);
 	}
@@ -375,18 +829,39 @@ void ShowDeletedBox(
 				rpl::single(Window::Tr(u"В этом чате удалённых сообщений нет. TGMusic сохраняет сообщения, которые удалили при открытом приложении."_q)),
 				st::boxLabel));
 		}
-		for (const auto &deleted : list) {
-			const auto row = box->addRow(
-				object_ptr<DeletedRow>(box, deleted),
-				style::margins(
-					st::boxRowPadding.left(),
-					0,
-					st::boxRowPadding.right(),
-					Px(4)));
-			const auto id = deleted.id;
-			row->setClickedCallback([=] {
-				box->closeBox();
-				open(id);
+		// All of them are kept, the rows are made by a hundred.
+		const auto rows = box->verticalLayout()->add(
+			object_ptr<Ui::VerticalLayout>(box->verticalLayout()));
+		const auto shown = box->lifetime().make_state<int>(0);
+		const auto more = [=] {
+			const auto till = std::min(*shown + 100, int(list.size()));
+			for (; *shown < till; ++*shown) {
+				const auto &deleted = list[*shown];
+				const auto row = rows->add(
+					object_ptr<DeletedRow>(rows, deleted),
+					style::margins(
+						st::boxRowPadding.left(),
+						0,
+						st::boxRowPadding.right(),
+						Px(4)));
+				const auto id = deleted.id;
+				row->setClickedCallback([=] {
+					box->closeBox();
+					open(id);
+				});
+			}
+			rows->resizeToWidth(box->width());
+		};
+		more();
+		if (*shown < int(list.size())) {
+			const auto link = box->addRow(object_ptr<Ui::LinkButton>(
+				box,
+				tr::lng_stories_show_more(tr::now)));
+			link->setClickedCallback([=] {
+				more();
+				if (*shown == int(list.size())) {
+					link->hide();
+				}
 			});
 		}
 		box->addButton(rpl::single(Window::Tr(u"Закрыть"_q)), [=] { box->closeBox(); });
@@ -425,6 +900,13 @@ void Clear() {
 	auto &state = Current();
 	state.chats.clear();
 	state.shownDeleted.clear();
+	state.seen.fresh.clear();
+	state.seen.places.clear();
+	state.seen.lastFrom = -1;
+	state.seen.lastList.clear();
+	if (state.seen.files) {
+		state.seen.files->sync([] {}); // Nothing is being written now.
+	}
 	QDir(Folder()).removeRecursively();
 }
 

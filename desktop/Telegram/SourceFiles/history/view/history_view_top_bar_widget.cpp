@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_shared_media.h"
 #include "mainwidget.h"
 #include "mainwindow.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mtproto/mtproto_config.h"
 #include "lang/lang_keys.h"
@@ -63,15 +64,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_send_action.h"
 #include "dialogs/dialogs_main_list.h"
 #include "chat_helpers/emoji_interactions.h"
+#include "api/api_chat_participants.h"
+#include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "support/support_helper.h"
-#include "apiwrap.h"
-#include "api/api_chat_participants.h"
-#include "styles/style_window.h"
-#include "styles/style_dialogs.h"
+
 #include "styles/style_chat.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_info.h"
+#include "styles/style_window.h"
 
 #include <QtGui/QWindow>
 
@@ -149,18 +151,26 @@ void OpenInMainWindow(
 	if (!primary || primary == mini) {
 		return;
 	}
-	primary->widget()->showFromTray();
-	if (const auto session = primary->sessionController()) {
-		session->showPeerHistory(
-			peer,
-			Window::SectionShow::Way::ClearStack);
-	}
 	crl::on_main(primary->widget(), [=] {
+		// The small window goes first: while it is there, a chat asked for
+		// in the main one is shown in it, and the main one stays as it was.
 		Core::App().closeWindow(mini);
+		const auto account = not_null(&peer->session().account());
+		if (primary->maybeSession() != &peer->session()) {
+			Core::App().domain().activate(account);
+		}
 		// Closing a small window activates nothing now (it used to bring
 		// the main window forward anyway): "home" does it itself.
 		primary->widget()->showFromTray();
 		primary->activate();
+		if (const auto session = primary->sessionController()) {
+			if (&session->session() == &peer->session()) {
+				session->showPeerHistory(
+					peer,
+					Window::SectionShow::Way::ClearStack,
+					ShowAtUnreadMsgId);
+			}
+		}
 	});
 }
 
@@ -315,8 +325,12 @@ TopBarWidget::TopBarWidget(
 		| UpdateFlag::EmojiStatus
 		| UpdateFlag::Name
 		| UpdateFlag::BarSettings
+		| UpdateFlag::SpamMark
 	) | rpl::on_next([=](const Data::PeerUpdate &update) {
-		if ((update.flags & (UpdateFlag::Name | UpdateFlag::BarSettings))
+		if ((update.flags
+				& (UpdateFlag::Name
+					| UpdateFlag::BarSettings
+					| UpdateFlag::SpamMark))
 			&& (update.peer == titleNamePeer())) {
 			TopBarWidget::update();
 		}
@@ -626,7 +640,7 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	updateConnectingState();
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto selectedButtonsTop = countSelectedButtonsTop(
 		_selectedShown.value(showSelectedActions() ? 1. : 0.));
@@ -642,7 +656,7 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void TopBarWidget::paintTopBar(Painter &p) {
+void TopBarWidget::paintTopBar(QPainter &p) {
 	if (!_activeChat.key || _narrowRatio == 1.) {
 		return;
 	}
@@ -660,11 +674,12 @@ void TopBarWidget::paintTopBar(Painter &p) {
 		const auto text = _chooseForReportReason->optionText;
 		p.setPen(st::dialogsNameFg);
 		p.setFont(st::semiboldFont);
-		p.drawTextLeft(nameleft, nametop, width(), text);
+		Ui::DrawTextLeft(p, nameleft, nametop, width(), text);
 
 		p.setFont(st::dialogsTextFont);
 		p.setPen(st::historyStatusFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			nameleft,
 			statustop,
 			width(),
@@ -698,7 +713,12 @@ void TopBarWidget::paintTopBar(Painter &p) {
 				st::historyStatusFgTyping,
 				now)) {
 			p.setPen(st::historyStatusFg);
-			p.drawTextLeft(nameleft, statustop, width(), _customTitleText);
+			Ui::DrawTextLeft(
+				p,
+				nameleft,
+				statustop,
+				width(),
+				_customTitleText);
 		}
 	} else if (folder
 		|| (peer
@@ -734,7 +754,8 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			p.setOpacity(opacity);
 			p.setPen(st::dialogsNameFg);
 			p.setFont(st::historySavedFont);
-			p.drawTextLeft(
+			Ui::DrawTextLeft(
+				p,
 				nameleft,
 				(height() - st::historySavedFont->height) / 2,
 				width(),
@@ -744,7 +765,8 @@ void TopBarWidget::paintTopBar(Painter &p) {
 	} else if (_activeChat.section == Section::Replies) {
 		p.setPen(st::dialogsNameFg);
 		p.setFont(st::semiboldFont);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			nameleft,
 			nametop,
 			width(),
@@ -783,6 +805,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			nameleft += skip + st::dialogsChatTypeSkip;
 			namewidth -= skip + st::dialogsChatTypeSkip;
 		}
+		const auto history = _activeChat.key.history();
 		const auto badgeWidth = _titleBadge.drawGetWidth(p, {
 			.peer = namePeer,
 			.rectForName = QRect(
@@ -802,6 +825,9 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			.bothVerifyAndStatus = true,
 			.paused = _controller->isGifPausedAtLeastFor(
 				Window::GifPauseReason::Any),
+			.spam = (history
+				&& (history->peer == namePeer)
+				&& namePeer->isSpamMarked()),
 		});
 		namewidth -= badgeWidth;
 
@@ -843,7 +869,7 @@ PeerData *TopBarWidget::titleNamePeer() const {
 }
 
 bool TopBarWidget::paintSendAction(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth,
@@ -875,7 +901,7 @@ bool TopBarWidget::paintSendAction(
 }
 
 bool TopBarWidget::paintConnectingState(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int outerWidth) {
@@ -893,12 +919,17 @@ bool TopBarWidget::paintConnectingState(
 		+ st::topBarConnectingAnimation.size.width()
 		+ st::topBarConnectingSkip;
 	p.setPen(st::historyStatusFg);
-	p.drawTextLeft(left, top, outerWidth, tr::lng_status_connecting(tr::now));
+	Ui::DrawTextLeft(
+		p,
+		left,
+		top,
+		outerWidth,
+		tr::lng_status_connecting(tr::now));
 	return true;
 }
 
 void TopBarWidget::paintStatus(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int availableWidth,
@@ -907,7 +938,7 @@ void TopBarWidget::paintStatus(
 	const auto section = _activeChat.section;
 	if (section == Section::Replies || section == Section::SavedSublist) {
 		p.setPen(st::historyStatusFg);
-		p.drawTextLeft(left, top, outerWidth, _customTitleText);
+		Ui::DrawTextLeft(p, left, top, outerWidth, _customTitleText);
 	} else {
 		p.setPen(_titlePeerTextOnline
 			? st::historyStatusFgActive
@@ -1483,7 +1514,7 @@ void TopBarWidget::updateControlsVisibility() {
 		auto empty = true;
 		const auto callback = [&](const Ui::Menu::MenuCallback::Args&) {
 			empty = false;
-			return (QAction*)nullptr;
+			return (Ui::Menu::ItemBase*)nullptr;
 		};
 		Window::FillDialogsEntryMenu(
 			_controller,

@@ -7,49 +7,44 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mainwindow.h"
 
-#include "data/data_document.h"
-#include "data/data_session.h"
-#include "data/data_document_media.h"
-#include "dialogs/ui/dialogs_layout.h"
-#include "history/history.h"
-#include "history/history_drag_area.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/shadow.h"
-#include "ui/widgets/tooltip.h"
-#include "ui/effects/layer_backdrop.h"
-#include "ui/emoji_config.h"
-#include "ui/ui_utility.h"
-#include "lang/lang_cloud_manager.h"
-#include "lang/lang_instance.h"
-#include "core/sandbox.h"
+#include "api/api_updates.h"
+#include "apiwrap.h"
+#include "base/options.h"
+#include "boxes/connection_box.h"
 #include "core/application.h"
+#include "core/sandbox.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_session.h"
 #include "export/export_manager.h"
+#include "history/history_drag_area.h"
 #include "inline_bots/bot_attach_web_view.h" // AttachWebView::cancel.
 #include "intro/intro_widget.h"
-#include "main/main_session.h"
+#include "lang/lang_cloud_manager.h"
 #include "main/main_account.h" // Account::sessionValue.
 #include "main/main_domain.h"
+#include "main/main_session.h"
 #include "mainwidget.h"
-#include "ui/boxes/confirm_box.h"
-#include "boxes/connection_box.h"
-#include "storage/storage_account.h"
-#include "storage/localstorage.h"
-#include "apiwrap.h"
-#include "api/api_updates.h"
 #include "settings/settings_intro.h"
-#include "base/options.h"
+#include "storage/storage_account.h"
+#include "test/test_agent.h"
+#include "test/test_session_end.h"
+#include "ui/effects/layer_backdrop.h"
+#include "ui/widgets/tooltip.h"
+#include "ui/emoji_config.h"
+#include "ui/ui_utility.h"
 #include "wallet/wallet_panel.h"
-#include "window/notifications_manager.h"
 #include "window/themes/window_theme.h"
 #include "window/themes/window_theme_warning.h"
-#include "window/window_main_menu.h"
+#include "window/notifications_manager.h"
 #include "window/window_controller.h" // App::wnd.
+#include "window/window_main_menu.h"
+#include "window/window_media_preview.h"
 #include "window/window_session_controller.h"
 #include "window/window_music.h"
 #include "window/window_profile.h"
 #include "window/window_setup_email.h"
-#include "window/window_media_preview.h"
+
 #include "styles/style_window.h"
 
 #include <QtGui/QWindow>
@@ -87,6 +82,7 @@ const char kOptionAutoScrollInactiveChat[]
 
 MainWindow::MainWindow(not_null<Window::Controller*> controller)
 : Platform::MainWindow(controller) {
+	Test::PrepareWindow(this);
 	resize(st::windowDefaultWidth, st::windowDefaultHeight);
 
 	setLocale(QLocale(QLocale::English, QLocale::UnitedStates));
@@ -195,6 +191,7 @@ void MainWindow::setupPasscodeLock() {
 	if (_intro) {
 		_intro->hide();
 	}
+	checkActivation();
 	if (animated) {
 		_passcodeLock->showAnimated(std::move(oldContentCache));
 	} else {
@@ -222,6 +219,7 @@ void MainWindow::setupSetupEmailLock() {
 	if (_passcodeLock) {
 		_passcodeLock->hide();
 	}
+	checkActivation();
 	if (animated) {
 		_setupEmailLock->showAnimated(std::move(oldContentCache));
 	} else {
@@ -285,6 +283,9 @@ void MainWindow::setupIntro(
 		Intro::EnterPoint point,
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache) {
+	if (Test::BlockIntroAfterSessionEnd(this)) {
+		return;
+	}
 	auto animated = (_main || _passcodeLock || _setupEmailLock);
 
 	destroyLayer();
@@ -320,6 +321,7 @@ void MainWindow::setupIntro(
 
 void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight,
 		QPixmap oldContentCache) {
 	Expects(account().sessionExists());
 
@@ -343,9 +345,9 @@ void MainWindow::setupMain(
 	_main = std::move(created);
 	updateControlsGeometry();
 	Ui::SendPendingMoveResizeEvents(_main);
-	_main->controller()->showByInitialId(
-		Window::SectionShow::Way::ClearStack,
-		singlePeerShowAtMsgId);
+	auto params = Window::SectionShow(Window::SectionShow::Way::ClearStack);
+	params.highlight = highlight;
+	_main->controller()->showByInitialId(params, singlePeerShowAtMsgId);
 	if (_passcodeLock || _setupEmailLock) {
 		_main->hide();
 	} else {
@@ -421,6 +423,7 @@ void MainWindow::ensureLayerCreated() {
 	_layer = base::make_unique_q<Ui::LayerStackWidget>(
 		bodyWidget(),
 		crl::guard(this, [=] { return controller().uiShow(); }));
+	_layerShown = true;
 
 	_layer->hideFinishEvents(
 	) | rpl::filter([=] {
@@ -437,6 +440,9 @@ void MainWindow::ensureLayerCreated() {
 	if (const auto controller = sessionController()) {
 		controller->enableGifPauseReason(Window::GifPauseReason::Layer);
 	}
+	InvokeQueued(this, [=] {
+		checkActivation();
+	});
 }
 
 void MainWindow::destroyLayer() {
@@ -446,6 +452,7 @@ void MainWindow::destroyLayer() {
 
 	auto layer = base::take(_layer);
 	_boxShown = false;
+	_layerShown = false;
 	const auto resetFocus = Ui::InFocusChain(layer);
 	if (resetFocus) {
 		setFocus();
@@ -511,6 +518,10 @@ void MainWindow::showOrHideBoxOrLayer(
 
 bool MainWindow::ui_isLayerShown() const {
 	return _layer != nullptr;
+}
+
+rpl::producer<bool> MainWindow::ui_layerShownValue() const {
+	return _layerShown.value();
 }
 
 rpl::producer<bool> MainWindow::ui_boxShownValue() const {
@@ -598,6 +609,16 @@ void MainWindow::themeUpdated(const Window::Theme::BackgroundUpdate &data) {
 }
 
 bool MainWindow::markingAsRead() const {
+	return contentShown()
+		&& (AutoScrollInactiveChat.value()
+			|| (isActive() && !_main->session().updates().isIdle()));
+}
+
+bool MainWindow::countingReads() const {
+	return contentShown() && isActive();
+}
+
+bool MainWindow::contentShown() const {
 	// TG Check: the music page or our profile over the chat: the chat is
 	// not seen, nothing in it is read.
 	if (const auto controller = sessionController()) {
@@ -612,9 +633,7 @@ bool MainWindow::markingAsRead() const {
 		&& !_layer
 		&& !isHidden()
 		&& !isMinimized()
-		&& windowHandle()->isExposed()
-		&& (AutoScrollInactiveChat.value()
-			|| (isActive() && !_main->session().updates().isIdle()));
+		&& windowHandle()->isExposed();
 }
 
 void MainWindow::checkActivation() {

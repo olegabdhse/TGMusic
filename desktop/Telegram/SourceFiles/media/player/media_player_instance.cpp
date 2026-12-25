@@ -7,36 +7,36 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/player/media_player_instance.h"
 
-#include "data/data_document.h"
-#include "data/data_session.h"
-#include "data/data_changes.h"
-#include "data/data_streaming.h"
-#include "data/data_file_click_handler.h"
 #include "base/options.h"
-#include "base/random.h"
 #include "base/power_save_blocker.h"
+#include "base/random.h"
+#include "calls/calls_instance.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "core/shortcuts.h"
+#include "data/data_changes.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_click_handler.h"
+#include "data/data_file_origin.h"
+#include "data/data_media_types.h"
+#include "data/data_session.h"
+#include "data/data_streaming.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "history/history_item_helpers.h"
+#include "main/main_account.h" // session->account().sessionChanges().
+#include "main/main_domain.h" // Domain::activeSessionValue.
+#include "main/main_session.h"
+#include "mainwindow.h"
 #include "media/audio/media_audio.h"
 #include "media/audio/media_audio_capture.h"
 #include "media/player/media_player_listen_tracker.h"
 #include "media/streaming/media_streaming_instance.h"
 #include "media/streaming/media_streaming_player.h"
 #include "media/view/media_view_playback_progress.h"
-#include "calls/calls_instance.h"
-#include "history/history.h"
-#include "history/history_item.h"
-#include "history/history_item_helpers.h"
-#include "data/data_media_types.h"
-#include "data/data_file_origin.h"
-#include "core/shortcuts.h"
-#include "core/application.h"
-#include "core/core_settings.h"
-#include "window/window_controller.h"
-#include "mainwindow.h"
-#include "main/main_domain.h" // Domain::activeSessionValue.
-#include "main/main_session.h"
-#include "main/main_account.h" // session->account().sessionChanges().
-#include "main/main_session_settings.h"
 #include "storage/storage_account.h"
+#include "window/window_controller.h"
 
 namespace Media {
 namespace Player {
@@ -156,7 +156,7 @@ void SaveLastPlaybackPosition(
 
 bool IsRealPlaybackContext(not_null<const HistoryItem*> item) {
 	return item->isRegular()
-		|| item->isScheduled()
+		|| (item->isScheduled() && !item->isSending() && !item->hasFailed())
 		|| item->isSavedMusicItem();
 }
 
@@ -170,6 +170,15 @@ bool IsRealPlaybackContext(not_null<const HistoryItem*> item) {
 		}
 	}
 	return result;
+}
+
+[[nodiscard]] bool IsViewOnceRound(const AudioMsgId &audioId) {
+	const auto document = audioId.audio();
+	const auto item = document->isVideoMessage()
+		? document->owner().message(audioId.contextId())
+		: nullptr;
+	const auto media = item ? item->media() : nullptr;
+	return media && media->ttlSeconds();
 }
 
 Instance::Streamed::Streamed(
@@ -633,6 +642,11 @@ bool Instance::moveInPlaylist(
 				return false;
 			}
 			if (const auto document = media->document()) {
+				if (document->isVideoMessage()
+					&& !document->supportsStreaming()
+					&& !document->createMediaView()->canBePlayed()) {
+					return false;
+				}
 				if (autonext) {
 					_switchToNext.fire({
 						data->current,
@@ -935,7 +949,8 @@ void Instance::play(
 		}
 		playStreamed(audioId, std::move(shared));
 	}
-	if (document->isVoiceMessage() || document->isVideoMessage()) {
+	if (document->isVoiceMessage()
+		|| (document->isVideoMessage() && !IsViewOnceRound(audioId))) {
 		document->owner().markMediaRead(document);
 	}
 	_playerStartedPlay.fire_copy({audioId.type()});
@@ -1301,26 +1316,29 @@ void Instance::startSeeking(AudioMsgId::Type type) {
 
 crl::time Instance::streamedDuration(not_null<Streamed*> streamed) const {
 	const auto known = [](crl::time duration) {
-		return (duration > 0)
+		return ((duration > 0)
 			&& (duration != kTimeUnknown)
-			&& (duration != kDurationUnavailable);
+			&& (duration != kDurationUnavailable))
+			? duration
+			: crl::time(0);
 	};
 	const auto &info = streamed->instance.info();
-	if (known(info.audio.state.duration)) {
-		return info.audio.state.duration;
-	} else if (known(info.video.state.duration)) {
-		return info.video.state.duration;
+	const auto streams = std::max(
+		known(info.audio.state.duration),
+		known(info.video.state.duration));
+	if (streams > 0) {
+		return streams;
 	}
 	// Information is reset while a seek is being applied.
 	const auto document = streamed->id.audio();
-	const auto duration = document ? document->duration() : 0;
-	return known(duration) ? duration : 0;
+	return document ? known(document->duration()) : crl::time(0);
 }
 
 void Instance::seekStreamed(
 		not_null<Data*> data,
 		float64 progress,
-		bool keepPaused) {
+		bool keepPaused,
+		std::optional<crl::time> position) {
 	const auto streamed = data->streamed.get();
 	if (!streamed) {
 		return;
@@ -1329,9 +1347,9 @@ void Instance::seekStreamed(
 	if (duration <= 0) {
 		return;
 	}
-	const auto position = crl::time(base::SafeRound(
-		std::clamp(progress, 0., 1.) * duration));
-	streamed->instance.play(streamingOptions(streamed->id, position));
+	const auto target = position.value_or(crl::time(base::SafeRound(
+		std::clamp(progress, 0., 1.) * duration)));
+	streamed->instance.play(streamingOptions(streamed->id, target));
 	if (keepPaused && streamed->instance.active()) {
 		streamed->instance.pause();
 	}
@@ -1344,9 +1362,12 @@ void Instance::updateSeeking(AudioMsgId::Type type, float64 progress) {
 	}
 }
 
-void Instance::finishSeeking(AudioMsgId::Type type, float64 progress) {
+void Instance::finishSeeking(
+		AudioMsgId::Type type,
+		float64 progress,
+		std::optional<crl::time> position) {
 	if (const auto data = getData(type)) {
-		seekStreamed(data, progress, false);
+		seekStreamed(data, progress, false, position);
 	}
 	cancelSeeking(type);
 	_seekingChanges.fire({ .seeking = Seeking::Finish, .type = type });
@@ -1421,12 +1442,24 @@ TrackState Instance::getState(AudioMsgId::Type type) const {
 	return TrackState();
 }
 
+bool Instance::isPlaying(AudioMsgId::Type type) const {
+	if (const auto data = getData(type)) {
+		if (const auto streamed = data->streamed.get()) {
+			const auto &player = streamed->instance.player();
+			return player.playing() && !player.buffering();
+		}
+	}
+	return false;
+}
+
 Streaming::Instance *Instance::roundVideoStreamed(HistoryItem *item) const {
 	if (!item) {
 		return nullptr;
 	} else if (const auto data = getData(AudioMsgId::Type::Voice)) {
 		if (const auto streamed = data->streamed.get()) {
-			if (streamed->id.contextId() == item->fullId()) {
+			if (streamed->id.contextId() == item->fullId()
+				&& (&streamed->id.audio()->session()
+					== &item->history()->session())) {
 				const auto player = &streamed->instance.player();
 				if (player->ready() && !player->videoSize().isEmpty()) {
 					return &streamed->instance;
@@ -1575,12 +1608,17 @@ void Instance::handleStreamingUpdate(
 	}, [&](PreloadedVideo) {
 		//emitUpdate(data->type, [](AudioMsgId) { return true; });
 	}, [&](UpdateVideo) {
+		if (IsViewOnceRound(data->streamed->id)) {
+			const auto document = data->streamed->id.audio();
+			document->owner().markMediaRead(document);
+		}
 		emitUpdate(data->type);
 	}, [&](PreloadedAudio) {
 		//emitUpdate(data->type, [](AudioMsgId) { return true; });
 	}, [&](UpdateAudio) {
 		emitUpdate(data->type);
-	}, [](WaitingForData) {
+	}, [&](WaitingForData) {
+		emitUpdate(data->type);
 	}, [](SpeedEstimate) {
 	}, [](MutedByOther) {
 	}, [&](Finished) {
@@ -1619,7 +1657,8 @@ void Instance::handleStreamingError(
 
 	const auto document = data->streamed->id.audio();
 	const auto contextId = data->streamed->id.contextId();
-	if (error == Streaming::Error::NotStreamable) {
+	if (error == Streaming::Error::NotStreamable
+		&& !document->isVideoMessage()) {
 		DocumentSaveClickHandler::SaveAndTrack(
 			contextId,
 			document);

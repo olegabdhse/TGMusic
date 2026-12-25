@@ -126,7 +126,12 @@ Inspect the resolved task, readiness, `other_active_task`, status, and owner.
   Continue from the first incomplete validated boundary. This creates no
   `Resume` commit.
 - If it is already `in-progress` and owned by this checkout, resume it without
-  another state commit.
+  another state commit. First, before its `project-switch` and unless a
+  `continue` scheduler already did, check its phase logs for writers that an
+  earlier stop left running, as `continue`'s
+  [Resume active batch work](../continue/SKILL.md#1-resume-active-batch-work)
+  says. While any may still run, report a recoverable hard stop without
+  switching branches or resuming the phase.
 
 Without `--batch`, `start` records this task alone as the checkout's soft
 batch mark, `batches/<checkout-tag>.yaml`, inside its `Start` commit. A
@@ -141,13 +146,18 @@ task, canonical master must already contain its `Start` commit.
 A source-lineage mismatch found before Phase 1 is a pre-phase routing stop, not
 a task `Block`: create no phase artifacts, source edits, retained commit, or
 integration task. Return the lineage report to the `continue` scheduler, which
-may safely switch an existing local branch and resume. In a direct interactive
-invocation, report it and ask the human. If the mismatch is first discovered
+brings the existing commits to the project branch, or switches a legacy task
+to a compatible local branch, and resumes. In a direct interactive invocation
+do that yourself, as
+[Bring in missing prerequisites](../continue/SKILL.md#bring-in-missing-prerequisites)
+describes, then start the task; ask the human only when that section says it
+cannot be done. If the mismatch is first discovered
 only after Phase 1 has completed, restore every owned/disposable source change
 to a clean boundary and publish a genuine `blocked` result naming the exact
 missing source task and appropriate branch evidence. Do not cherry-pick,
-rebase, merge, or manufacture the prerequisite. This blocker is task-local;
-the scheduler may continue work that does not depend on it.
+rebase, merge, or manufacture the prerequisite inside a started task. This
+blocker is task-local; the scheduler brings in commits that exist and retries
+the task, or continues work that does not depend on it.
 
 ## Run and publish
 
@@ -164,9 +174,10 @@ and is approved produces:
 
 New and unfinished tasks use the single adaptive `implement` path. Assessment
 must first confirm that the request is one cohesive implementation/review/test
-unit. If it contains independently useful and independently testable product
-boundaries, record `Scope: split-required` and a concrete split proposal before
-source edits. The same result may arise later from the review convergence
+unit. If one review and one evidence campaign cannot coherently judge it,
+record `Scope: split-required` and a concrete split proposal, two replacements
+by default, before source edits. Separately testable parts alone are not that
+reason: one campaign checks several oracles. The same result may arise later from the review convergence
 assessment when the retained implementation proves that one review/evidence
 campaign is not coherent. Do not force the broad request through smaller
 implementation phases and call it one task. The independent assessment has
@@ -206,8 +217,11 @@ or when the loop cycles or a fix outgrows the plan, the pipeline's independent
 convergence assessment diagnoses it instead of another ordinary fix. It
 continues the loop with rulings that settle reopened questions, replans the
 failing mechanism, or chooses `RESCOPE_REQUIRED`; unresolved findings are never
-approved to end the loop. A task whose
-desired outcome was already present may finish without a source commit only
+approved to end the loop. Every fifth verdict that needs changes, a
+requirement check first asks whether the task contradicts itself. It resolves
+a contradiction that a later interpretation introduced; only one between the
+owner's own initial requirements becomes a `Block` with the question. A task
+whose desired outcome was already present may finish without a source commit only
 after the same general review and evidence loop prove
 `Outcome: already-satisfied`.
 
@@ -226,7 +240,9 @@ so the performer and its leaves never ask the owner a question. Decide from
 the task, the project description and repository precedent, prefer existing
 behavior, record the question, the choice and the alternatives in
 `work/decisions.md`, and continue. The owner reviews decisions afterwards;
-overturning one becomes a new task. The one question asked before a task
+overturning one becomes a new task. A requirement check's `OWNER_QUESTION`
+does not wait either: the task publishes a `Block` with the question and the
+run moves on. The one question asked before a task
 starts is what to do with uncommitted source of unknown origin.
 
 A repeated evidence setup failure is not exhausted recovery by itself. Follow

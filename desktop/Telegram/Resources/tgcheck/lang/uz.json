@@ -1,4 +1,5 @@
 {
+  "Новости": "Yangiliklar",
   "%1 хочет подключиться": "%1 ulanmoqchi",
   "Управлять музыкой этого устройства с %1?": "Bu qurilma musiqasini %1 orqali boshqarishga ruxsat berilsinmi?",
   "Разрешить": "Ruxsat berish",
@@ -295,6 +296,7 @@
   "Черновик сохранён": "Qoralama saqlandi",
   "Не удалось прикрепить файл": "Faylni biriktirib bo'lmadi",
   "Черновик отправлен": "Qoralama yuborildi",
+  "Видео ещё готовится, подождите немного": "Video hali tayyorlanmoqda, biroz kuting",
   "Стоп": "To'xtatish",
   "Голосовое": "Ovozli",
   "Микрофон недоступен": "Mikrofon mavjud emas",
@@ -373,5 +375,11 @@
   "Эти песни уже есть в плейлисте": "Bu qo‘shiqlar pleylistda allaqachon bor",
   "Добавлено: %1": "Qo‘shildi: %1",
   "Добавлено песен: %1": "Qo‘shilgan qo‘shiqlar: %1",
-  "Продлить ту подписку": "O'sha obunani uzaytirish"
+  "Продлить ту подписку": "O'sha obunani uzaytirish",
+  "Поп": "Pop",
+  "Хип-хоп": "Xip-xop",
+  "Рок": "Rok",
+  "Танцевальная": "Raqs",
+  "Электронная": "Elektron",
+  "В ваших чатах пока нет музыки": "Chatlaringizda hali musiqa yo‘q"
 }

@@ -12,7 +12,8 @@ about to land.
    clones, layering, unused candidates, build reach, agent cost. Do not
    re-measure what it already reports.
 2. The previous survey and the current map, when present.
-3. The open ledger findings for the area (`ledger.json` in the state).
+3. The open ledger findings for the area (`ledger.json` in the state) and its
+   lines in `recorded.md`.
 4. The code at the scanned commit: every lens reads the checkout that
    `health.py worktree` prints, never the source checkout's working tree.
 
@@ -54,6 +55,9 @@ Saved in `health_state` as `surveys/<area>/<date>/` and published with
 - `map.md`: the draft or amended area map (see `maps.md`), for approval.
 - `proposals.md`: task proposals in the format of `SKILL.md`, at most ten.
 - `defects.md`: defects found in passing, each with evidence, as ordinary
-  task requests.
+  task requests. Each request's acceptance is that defect's own oracle,
+  failing on the base and passing with the fix, plus at most a control. It
+  carries no absolute robustness criterion over the shared code the fix
+  passes through (see `process-inbox`, acceptance).
 
 A survey changes no source code and creates no queue records itself.

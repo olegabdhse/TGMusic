@@ -106,6 +106,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     /** TGMusic: the first position that moves with News: News itself, or Calls/Settings without it. */
     private static final int POSITION_NEWS_SHIFT = 2;
 
+    /** TGMusic: Chats are always the first page (upstream puts News before them). */
+    private int positionChats() {
+        return POSITION_CHATS;
+    }
+
     /** TGMusic: News after Music, or -1 while there is no News page. */
     private int positionNews() {
         return newsTabShown ? POSITION_NEWS_SHIFT : -1;
@@ -129,6 +134,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_CALLS = 4;
     private static final int INDEX_PROFILE = 5;
 
+    /** TGMusic: the tabs left to right, Music and then News after Chats. */
+    private static final int[] TABS_ORDER = {INDEX_CHATS, INDEX_MUSIC, INDEX_NEWS, INDEX_SETTINGS, INDEX_CALLS, INDEX_PROFILE};
+
     /** The page of a tab view now; -1 for the News tab while there is no News page. TGMusic: no longer static, the positions follow News. */
     private int indexToPosition(int index) {
         switch (index) {
@@ -148,6 +156,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
      * rests on Chats or Music, which do not move, see {@link #applyNewsLayout}.
      */
     private boolean newsTabWanted;
+    /** A check of the tabs to be made at the scroll's end. */
+    private boolean optionalTabsPending;
     /** Pages of a kind that is no longer theirs: each is dropped once the pager rests on another page, see {@link #checkReplacedFragments}. */
     private final boolean[] replaceFragmentAtPosition = new boolean[TABS_COUNT];
 
@@ -175,6 +185,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
 
         iBlur3SourceColor = new GlassSourceColor();
+
+        // the pages are made by these two, and checkOptionalTabs() keeps them, the tabs and the pages together
+        newsTabShown = newsTabWanted = getMessagesController().newsFeedAllowed(); // TGMusic: News after Music when allowed
+        callsTabShown = getMessagesController().callsTabShown();
 
         Bulletin.Delegate delegate = new Bulletin.Delegate() {
             @Override
@@ -290,7 +304,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         return ColorUtils.blendARGB(
                 getThemedColor(Theme.key_windowBackgroundGray),
                 getThemedColor(Theme.key_windowBackgroundWhite),
-                viewPager != null ? viewPager.getPositionVisibility(0) : 1);
+                viewPager != null ? viewPager.getPositionVisibility(positionChats()) : 1);
     }
 
     /** The fade over the content behind the tabs; a menu's item lifted out of the content passes under it too. */
@@ -378,6 +392,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_CALLS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
         tabs[INDEX_CHATS].setOnLongClickListener(this::openFoldersSelector);
+        tabs[INDEX_NEWS].setOnLongClickListener(this::openNewsSettings);
         tabs[INDEX_CALLS].setOnLongClickListener(this::openCallsSelector);
         tabs[INDEX_PROFILE].setOnLongClickListener(this::openAccountSelector);
 
@@ -387,15 +402,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.addTabToIgnoreClick(tabs[INDEX_CALLS]);
         tabsView.addTabToIgnoreClick(tabs[INDEX_PROFILE]);
 
-        for (int index = 0; index < tabs.length; index++) {
+        for (final int index : TABS_ORDER) {
             final GlassTabView view = tabs[index];
 
-            final int tabIndex = index;
             tabs[index].setOnClickListener(v -> {
                 if (viewPager.isManualScrolling() || viewPager.isTouch()) {
                     return;
                 }
-                final int position = indexToPosition(tabIndex); // TGMusic: at the click, the positions move with News
+                final int position = indexToPosition(index); // TGMusic: at the click, the positions move with News
                 if (position < 0) {
                     return;
                 }
@@ -496,6 +510,21 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         bg.getPaint().setShadowLayer(dp(6), 0, dp(1), Theme.multAlpha(0xFF000000, 0.15f));
         o.setScrimViewBackground(bg);
         o.show();
+        return true;
+    }
+
+    /** [NEWS-SETTINGS] A long press on News opens its settings, through the feed when it is open (it follows a change). */
+    private boolean openNewsSettings(View anchor) {
+        if (getContext() == null || getParentActivity() == null || !newsTabShown) return false;
+        anchor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS, android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+        for (int a = 0, N = fragmentsArr.size(); a < N; a++) {
+            final BaseFragment fragment = fragmentsArr.valueAt(a).fragment;
+            if (fragment instanceof NewsActivity) {
+                ((NewsActivity) fragment).openNewsSettings();
+                return true;
+            }
+        }
+        presentFragment(new NewsSettingsActivity(null));
         return true;
     }
 
@@ -647,15 +676,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private void openFolder(int folderId) {
-        if (viewPager.getCurrentPosition() == POSITION_CHATS && dialogsActivity != null) {
+        if (viewPager.getCurrentPosition() == positionChats() && dialogsActivity != null) {
             dialogsActivity.scrollToFolder(folderId);
         } else {
             if (dialogsActivity == null) {
                 prepareDialogsActivity(null);
             }
             pendingFolderId = folderId;
-            selectTab(POSITION_CHATS, true);
-            viewPager.scrollToPosition(POSITION_CHATS);
+            selectTab(positionChats(), true);
+            viewPager.scrollToPosition(positionChats());
         }
     }
 
@@ -796,12 +825,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (currentPosition != positionProfile()) { // TGMusic: the Profile position moves with News
                 dropFragmentAtPosition(positionProfile());
             }
-            if (pendingFolderId != null && currentPosition == POSITION_CHATS && dialogsActivity != null) {
+            if (pendingFolderId != null && currentPosition == positionChats() && dialogsActivity != null) {
                 dialogsActivity.scrollToFolder(pendingFolderId);
                 pendingFolderId = null;
             }
         }
-
+        if (optionalTabsPending) {
+            // the pager is still ending its scroll: the pages swap after that
+            optionalTabsPending = false;
+            AndroidUtilities.runOnUIThread(this::checkOptionalTabs);
+        }
     }
 
     @Override
@@ -829,7 +862,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected int getStartPosition() {
-        return POSITION_CHATS;
+        return positionChats();
     }
 
     private DialogsActivity dialogsActivity;
@@ -857,7 +890,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         bundle.putBoolean("hasMainTabs", true);
         dialogsActivity = new DialogsActivity(bundle);
         dialogsActivity.setMainTabsActivityController(new MainTabsActivityControllerImpl());
-        putFragmentAtPosition(POSITION_CHATS, dialogsActivity);
+        putFragmentAtPosition(positionChats(), dialogsActivity);
         return dialogsActivity;
     }
 
@@ -877,7 +910,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
             return new SettingsActivity(args);
-        } else if (position == POSITION_CHATS) {
+        } else if (position == positionChats()) {
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
             dialogsActivity = new DialogsActivity(args);
@@ -892,6 +925,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             return new ProfileActivity(args);
         }
         return null;
+    }
+
+    /** [NEWS-PREVIEW] A tab (News) hides the tab bar while its preview stands over the blurred screen. */
+    public void setTabsVisibleByTab(boolean visible) {
+        animatorTabsVisible.setValue(visible, true);
     }
 
     public DialogsActivity getDialogsActivity() {
@@ -1072,12 +1110,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (!newsChanged && !callsChanged) {
             return;
         }
+        if (destroyed) {
+            return; // a deferred check after the tabs were closed
+        }
         newsTabWanted = news; // TGMusic: the pages follow in checkReplacedFragments(), once Chats or Music is shown
         callsTabShown = calls;
         if (callsChanged) replaceFragmentAtPosition[positionCallsOrSettings()] = true;
         if (fragmentView != null && tabsView != null) {
             checkUi_optionalTabsVisible(fragmentView.isAttachedToWindow());
             checkContactsTabBadge();
+            if (newsChanged) selectTab(viewPager.getCurrentPosition(), false);
         }
         checkReplacedFragments(false);
     }
@@ -1128,8 +1170,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 // the pager is still ending its scroll: it starts the next one after that
                 AndroidUtilities.runOnUIThread(() -> checkReplacedFragments(false));
             } else {
-                viewPager.scrollToPosition(POSITION_CHATS);
-                selectTab(POSITION_CHATS, true);
+                viewPager.scrollToPosition(positionChats());
+                selectTab(positionChats(), true);
             }
         }
     }
@@ -1196,16 +1238,19 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             .addGlobal(NotificationCenter.appUpdateLoading)
             .addGlobal(NotificationCenter.needSetDayNightTheme);
 
-        // the pages are made by these two, and checkOptionalTabs() keeps them, the tabs and the pages together
-        newsTabShown = newsTabWanted = getMessagesController().newsFeedAllowed(); // TGMusic: News after Music when allowed
         MusicHub.getInstance(currentAccount); // history counts songs played anywhere, even before the tab is opened
-        callsTabShown = getMessagesController().callsTabShown();
+        // newsTabShown and callsTabShown are set in the constructor (Chats may already be placed); a change since then
+        // goes through checkOptionalTabs(), which moves the pages with them
+        checkOptionalTabs();
 
         return super.onFragmentCreate();
     }
 
+    private boolean destroyed;
+
     @Override
     public void onFragmentDestroy() {
+        destroyed = true;
         Bulletin.removeDelegate(this);
         Bulletin.removeDelegate(contentView);
 

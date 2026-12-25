@@ -2005,11 +2005,21 @@ void Island::openSeparate(not_null<History*> history) {
 	}
 	const auto had = Core::App().separateWindowFor(
 		SeparateId(history->peer));
+	if (oldPeer && !had && &oldPeer->session() == &history->session()) {
+		// The same window goes on with the other chat, nothing is created.
+		const auto old = Core::App().separateWindowFor(SeparateId(oldPeer));
+		if (CanShowSeparateWindow(SeparateId(history->peer))) {
+			_miniHistory = history;
+			old->switchChat(history);
+			old->widget()->showFromTray();
+			old->activate();
+			return;
+		}
+	}
 	const auto window = Core::App().ensureSeparateWindowFor(
 		SeparateId(history->peer));
 	const auto widget = window->widget();
 	_miniHistory = history;
-	(void)had;
 	const auto place = [=] {
 		if (oldPeer) {
 			widget->resize(oldSize);

@@ -539,6 +539,52 @@ void Check(bool manual) {
 	});
 }
 
+// Telegram 7.5 colors the code in messages and shows the widgets in its own
+// small process, an exe in the modules folder. The updates carry TGMusic.exe
+// alone, so that exe is inside it and is put to its place when missing or
+// left from another version. Not on the main thread.
+void PlaceWidgetHelper(const QString &appFolder) {
+	const auto module = GetModuleHandleW(nullptr);
+	const auto info = FindResourceW(
+		module,
+		L"TGCHECK_WIDGET_HELPER",
+		MAKEINTRESOURCEW(10));
+	const auto loaded = info ? LoadResource(module, info) : nullptr;
+	const auto data = loaded ? LockResource(loaded) : nullptr;
+	const auto size = info ? qint64(SizeofResource(module, info)) : 0;
+	if (!data || !size) {
+		return;
+	}
+	const auto bytes = QByteArray::fromRawData(
+		static_cast<const char*>(data),
+		size);
+	const auto folder = appFolder + u"/modules/x64"_q;
+	const auto path = folder + u"/TelegramWidgetHelper.exe"_q;
+	const auto same = [&] {
+		auto file = QFile(path);
+		return file.open(QIODevice::ReadOnly)
+			&& (file.size() == size)
+			&& (file.readAll() == bytes);
+	};
+	if (same()) {
+		return;
+	}
+	QDir().mkpath(folder);
+	const auto part = path + u".part"_q;
+	auto file = QFile(part);
+	const auto written = file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+		&& (file.write(bytes) == size)
+		&& file.flush();
+	file.close();
+	if (written) {
+		QFile::remove(path);
+	}
+	if (!written || !QFile::rename(part, path)) {
+		QFile::remove(part);
+	}
+	LOG(("TG Check helper: %1").arg(same() ? "placed" : "not placed"));
+}
+
 } // namespace
 
 QString CurrentVersion() {
@@ -553,6 +599,9 @@ void Start() {
 	data.started = true;
 	// The exe of the previous version, renamed by the last update.
 	QFile::remove(ExePath() + u".old"_q);
+	crl::async([folder = QCoreApplication::applicationDirPath()] {
+		PlaceWidgetHelper(folder);
+	});
 	data.timer = new QTimer(QCoreApplication::instance());
 	QObject::connect(data.timer, &QTimer::timeout, [=] {
 		State_().timer->setInterval(int(kCheckPeriod));

@@ -9,8 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "base/unixtime.h"
-#include "data/data_session.h"
 #include "data/data_peer_values.h"
+#include "data/data_session.h"
 #include "history/history.h"
 #include "main/main_session.h"
 
@@ -116,6 +116,10 @@ void PostsSearch::setQuery(const QString &query) {
 int PostsSearch::setAllowedStars(int stars) {
 	if (!_query) {
 		return 0;
+	}
+	auto &entry = _entries[*_query];
+	if (entry.searchId || entry.loaded) {
+		return 0;
 	} else if (_floodState) {
 		if (_floodState->freeSearchesLeft > 0) {
 			stars = 0;
@@ -126,7 +130,7 @@ int PostsSearch::setAllowedStars(int stars) {
 			stars = std::min(int(_floodState->starsPerPaidSearch), stars);
 		}
 	}
-	_entries[*_query].allowedStars = stars;
+	entry.allowedStars = stars;
 	requestSearch(*_query);
 	return stars;
 }

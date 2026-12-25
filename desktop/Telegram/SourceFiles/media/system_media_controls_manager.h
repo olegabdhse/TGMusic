@@ -46,17 +46,21 @@ public:
 		not_null<SystemMediaControlsVideoDelegate*> delegate,
 		VideoState state) override;
 	void videoUpdate(VideoState state) override;
+	void videoSeeked() override;
 	void videoSetThumbnail(const QImage &thumbnail) override;
 	void videoFinish(
 		not_null<SystemMediaControlsVideoDelegate*> delegate) override;
 
 private:
 	[[nodiscard]] float64 lookupPlaybackRate() const;
+	void applyAudioPlaybackSpeed(float64 speed);
 	void applyPlayerTrack(AudioMsgId::Type audioType);
 	void syncPlayerStateToControls();
 	// TG Check: this device is a cast remote, the keys and the overlay
 	// control the other device and show its song. False when it is not.
 	bool syncRemote();
+	void syncLoopAndShuffleToControls();
+	void clearAudioTrack(bool clearDisplay);
 
 	const std::unique_ptr<base::Platform::SystemMediaControls> _controls;
 

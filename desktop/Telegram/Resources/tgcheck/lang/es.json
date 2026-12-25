@@ -1,4 +1,5 @@
 {
+  "Новости": "Noticias",
   "%1 хочет подключиться": "%1 quiere conectarse",
   "Управлять музыкой этого устройства с %1?": "¿Controlar la música de este dispositivo desde %1?",
   "Разрешить": "Permitir",
@@ -295,6 +296,7 @@
   "Черновик сохранён": "Borrador guardado",
   "Не удалось прикрепить файл": "No se pudo adjuntar el archivo",
   "Черновик отправлен": "Borrador enviado",
+  "Видео ещё готовится, подождите немного": "El vídeo aún se está preparando, espera un momento",
   "Стоп": "Detener",
   "Голосовое": "Voz",
   "Микрофон недоступен": "Micrófono no disponible",
@@ -373,5 +375,11 @@
   "Эти песни уже есть в плейлисте": "Estas canciones ya están en la lista",
   "Добавлено: %1": "Añadido: %1",
   "Добавлено песен: %1": "Canciones añadidas: %1",
-  "Продлить ту подписку": "Renovar esa suscripción"
+  "Продлить ту подписку": "Renovar esa suscripción",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dance",
+  "Электронная": "Electrónica",
+  "В ваших чатах пока нет музыки": "Aún no hay música en tus chats"
 }

@@ -114,12 +114,20 @@ public:
 		});
 		base::install_event_filter(this, parent, [=](not_null<QEvent*> e) {
 			if (e->type() == QEvent::Resize) {
-				place();
+				if (_slide) {
+					_shown.stop();
+					finishSliding();
+				}
+				if (!_hiding) {
+					place();
+				}
 			}
 			return base::EventFilterResult::Continue;
 		});
+		_wide = grabContent();
 		show();
 		place();
+		_narrow = grabContent();
 		DrawerShown() = true;
 		// It slides as a picture: the live settings (a scroll with many
 		// widgets) moved and repainted each frame stalled a frame or two.
@@ -142,7 +150,16 @@ public:
 		_hiding = true;
 		DrawerShown() = false;
 		Saved() = _wrap->createMemento();
-		startSliding(_shown.value(1.), 0.);
+		const auto from = _shown.value(1.);
+		if (_slide) {
+			// Closed on its way out: the same pictures go back.
+			setPush(0);
+		} else {
+			_narrow = grabContent();
+			setPush(0);
+			_wide = grabContent();
+		}
+		startSliding(from, 0.);
 	}
 
 	[[nodiscard]] bool hiding() const {
@@ -150,16 +167,85 @@ public:
 	}
 
 private:
+	// The chats (or the page shown) as a picture, in one of the two widths.
+	struct Content {
+		QPixmap image;
+		int fixed = 0; // The cards at the right that do not move.
+	};
+
+	[[nodiscard]] Content grabContent() const {
+		const auto main = _controller->content();
+		if (main->isHidden() || main->size().isEmpty()) {
+			return {};
+		}
+		auto result = Content();
+		result.image = Ui::GrabWidget(
+			main.get(),
+			QRect(QPoint(), main->size()),
+			RailOuterColor());
+		const auto find = [&](const QString &name) {
+			const auto widget = main->findChild<QWidget*>(
+				name,
+				Qt::FindDirectChildrenOnly);
+			return (widget && !widget->isHidden()) ? widget : nullptr;
+		};
+		if (find(u"tgcheck_music_page"_q)
+			|| find(u"tgcheck_profile_page"_q)) {
+			return result;
+		}
+		auto edge = main->width();
+		for (const auto &name : {
+				u"tgcheck_music_side"_q,
+				u"tgcheck_card_mask_third"_q }) {
+			const auto widget = find(name);
+			if (widget
+				&& widget->x() < edge
+				&& widget->x() + widget->width() + Px(24) >= edge) {
+				edge = widget->x();
+			}
+		}
+		result.fixed = main->width() - edge;
+		return result;
+	}
+
+	void setPush(int push) {
+		if (PushWidth() != push) {
+			PushWidth() = push;
+			_controller->widget()->updateControlsGeometry();
+		}
+	}
+
+	// The chats are laid out once, under the pictures, and never while they
+	// move: each frame is only two pictures drawn, on any computer. They go
+	// with the edge of the settings and melt into their new width.
 	void startSliding(float64 from, float64 to) {
 		const auto full = _clip->size();
-		if (!full.isEmpty()) {
+		if (_cache.isNull() && !full.isEmpty()) {
 			_cache = Ui::GrabWidget(_wrap.data(), QRect(QPoint(), full));
 		}
 		_clip->hide();
+		if (!_slide) {
+			const auto left = x() + join();
+			_slide = base::make_unique_q<Ui::RpWidget>(parentWidget());
+			_slide->setAttribute(Qt::WA_OpaquePaintEvent);
+			_slide->setGeometry(
+				left,
+				0,
+				std::max(parentWidget()->width() - left, 1),
+				parentWidget()->height());
+			_slide->paintRequest() | rpl::on_next([=] {
+				auto p = QPainter(_slide.get());
+				paintSlide(p);
+			}, _slide->lifetime());
+			_slide->show();
+		}
+		_slide->raise();
 		// From now: the grab itself may take a frame, it is not counted.
 		_shown.stop();
 		_shown.start([=] {
-			update();
+			if (_slide) {
+				_slide->update();
+			}
 			if (!_shown.animating()) {
 				finishSliding();
 			}
@@ -167,20 +253,56 @@ private:
 		update();
 	}
 
+	void paintSlide(QPainter &p) {
+		const auto shown = std::clamp(_shown.value(_hiding ? 0. : 1.), 0., 1.);
+		const auto full = _clip->width();
+		const auto shift = int(std::round(full * shown));
+		const auto w = _slide->width();
+		const auto h = _slide->height();
+		const auto &wide = _wide.image;
+		const auto &narrow = _narrow.image;
+		const auto fixed = (_wide.fixed == _narrow.fixed) ? _wide.fixed : 0;
+		if (wide.isNull() || narrow.isNull()) {
+			p.fillRect(0, 0, w, h, RailOuterColor());
+		} else {
+			p.fillRect(0, 0, shift, h, RailOuterColor());
+			p.setClipRect(shift, 0, std::max(w - fixed - shift, 0), h);
+			if (shown < 1.) {
+				p.drawPixmap(shift, 0, wide);
+			}
+			if (shown > 0.) {
+				p.setOpacity(shown);
+				p.drawPixmap(shift, 0, narrow);
+				p.setOpacity(1.);
+			}
+			if (fixed > 0) {
+				p.setClipRect(w - fixed, 0, fixed, h);
+				p.drawPixmap(full, 0, narrow);
+			}
+			p.setClipping(false);
+		}
+		if (shift > 0 && !_cache.isNull()) {
+			auto hq = PainterHighQualityEnabler(p);
+			const auto r = QRectF(0, vertical(), shift, _clip->height());
+			p.setClipPath(CardPath(r, std::min(Px(14) * 1., shift / 2.)));
+			p.drawPixmap(shift - full, vertical(), _cache);
+		}
+	}
+
 	void finishSliding() {
 		_cache = QPixmap();
+		_wide = _narrow = Content();
 		if (_hiding) {
 			hide();
-			if (PushWidth() != 0) {
-				PushWidth() = 0;
-				_controller->widget()->updateControlsGeometry();
-			}
+			_slide = nullptr;
+			setPush(0);
 			crl::on_main(this, [=] {
 				delete this;
 			});
 			return;
 		}
 		_clip->show();
+		_slide = nullptr;
 		update();
 	}
 
@@ -201,11 +323,12 @@ private:
 		const auto card = RailCardColor();
 		// Around the card: the rail's background. The strip over the rail
 		// is not painted (masked out): its buttons stay as they are.
-		p.fillRect(QRect(join, 0, width() - join, height()), RailOuterColor());
+		if (!_slide) {
+			p.fillRect(QRect(join, 0, width() - join, height()), RailOuterColor());
+		}
 		// The join: only the rounded corners of the rail card are filled,
 		// in the same frame as the card itself slides out.
-		const auto shown = _cache.isNull() ? 1. : _shown.value(_hiding ? 0. : 1.);
-		if (shown > 0.) {
+		if (!_hiding || _slide) {
 			const auto bottom = height() - vertical;
 			auto corners = QPainterPath();
 			corners.addRect(QRectF(0, vertical, join, radius));
@@ -219,17 +342,6 @@ private:
 			p.setBrush(card);
 			p.drawPath(corners.subtracted(round));
 		}
-		if (_cache.isNull()) {
-			return;
-		}
-		const auto full = _clip->width();
-		const auto width = int(std::round(full * shown));
-		if (width <= 0) {
-			return;
-		}
-		const auto r = QRectF(join, vertical, width, _clip->height());
-		p.setClipPath(CardPath(r, radius));
-		p.drawPixmap(join + width - full, vertical, _cache);
 	}
 
 	[[nodiscard]] static QPainterPath CardPath(QRectF r, float64 radius) {
@@ -260,11 +372,7 @@ private:
 		_clip->setGeometry(join, vertical, full, height);
 		_wrap->setGeometry(0, 0, full, height);
 		// The chats move aside at once when it opens, back when it is gone.
-		const auto push = (_hiding && !_shown.animating()) ? 0 : full;
-		if (PushWidth() != push) {
-			PushWidth() = push;
-			_controller->widget()->updateControlsGeometry();
-		}
+		setPush(_hiding ? 0 : full);
 		if (changed) {
 			_clip->setMask(QRegion(
 				CardPath(QRectF(_clip->rect()), Px(14) * 1.)
@@ -278,10 +386,6 @@ private:
 				join,
 				std::max(this->height() - 2 * (vertical + join), 0));
 			setMask(mask);
-			if (!_cache.isNull()) {
-				_cache = QPixmap();
-				_clip->show();
-			}
 		}
 		raise();
 	}
@@ -291,6 +395,10 @@ private:
 	object_ptr<Info::WrapWidget> _wrap = { nullptr };
 	Ui::Animations::Simple _shown;
 	QPixmap _cache;
+	Content _wide;
+	Content _narrow;
+	// Over the body while it slides: the settings and the chats moving.
+	base::unique_qptr<Ui::RpWidget> _slide;
 	bool _hiding = false;
 
 };
@@ -354,6 +462,11 @@ bool ShowSettingsInDrawer(
 	} else if (controller->adaptive().isOneColumn()) {
 		return false;
 	}
+	// One still on its way back goes at once: the chats are in place.
+	const auto body = controller->widget()->bodyWidget();
+	delete body->findChild<QWidget*>(
+		u"tgcheck_settings_drawer"_q,
+		Qt::FindDirectChildrenOnly);
 	new SettingsDrawer(
 		controller->widget()->bodyWidget(),
 		controller,

@@ -1,4 +1,9 @@
 {
+  "Работа в фоне": "Arka planda çalışma",
+  "Оставаться на связи": "Bağlı kal",
+  "Не ограничивать батарею": "Pili sınırlama",
+  "Разрешить автозапуск": "Otomatik başlatmaya izin ver",
+  "Удалённое сообщение сохранится, только если успело прийти на телефон. Поэтому TGMusic остаётся на связи и показывает тихое уведомление. Если телефон закрывает приложение сам, разрешите автозапуск и снимите ограничение батареи.": "Silinen bir mesaj yalnızca telefona ulaştıysa saklanır. Bu yüzden TGMusic bağlı kalır ve sessiz bir bildirim gösterir. Telefon uygulamayı kendisi kapatıyorsa otomatik başlatmaya izin verin ve pil sınırını kaldırın.",
   "Открыть в приложении": "Uygulamada aç",
   "Цвета приложения TGMusic: обычная гамма и тёмная.": "TGMusic uygulamasının renkleri: normal ve koyu.",
   "Тёмная": "Koyu",
@@ -394,6 +399,7 @@
   "Других открытых устройств нет. Откройте TGMusic на телефоне или компьютере с этим же аккаунтом.": "Başka açık cihaz yok. TGMusic'i aynı hesapla bir telefonda veya bilgisayarda açın.",
   "Включить здесь?": "Burada çalınsın mı?",
   "Нет": "Hayır",
+  "Играет в %1": "%1 uygulamasında çalıyor",
   "Играет на %1": "%1 üzerinde çalıyor",
   "Включается на %1": "%1 üzerinde başlıyor",
   "Управляет %1": "%1 tarafından kontrol ediliyor",
@@ -464,5 +470,18 @@
   "Добавлено: %1": "Eklendi: %1",
   "Добавлено песен: %1": "Eklenen şarkı: %1",
   "Не удалось добавить песню.": "Şarkı eklenemedi.",
-  "Продлить ту подписку": "O aboneliği uzat"
+  "Продлить ту подписку": "O aboneliği uzat",
+  "VK Музыка": "VK Müzik",
+  "Играло на телефоне": "Telefonda çaldı",
+  "Музыка с телефона": "Telefondaki müzik",
+  "Сохранять песни из других приложений": "Diğer uygulamalardaki şarkıları kaydet",
+  "Android показывает, что играет в других приложениях, только с доступом к уведомлениям. Откроются настройки: включите доступ для TGMusic. Сами уведомления не читаются, данные остаются на телефоне.": "Android, diğer uygulamalarda ne çaldığını yalnızca bildirim erişimiyle gösterir. Ayarlar açılacak: TGMusic için erişimi açın. Bildirimlerin kendisi okunmaz, veriler telefonda kalır.",
+  "Если переключатель серый: настройки телефона → Приложения → TGMusic → ⋮ → «Разрешить ограниченные настройки».": "Anahtar griyse: telefon ayarları → Uygulamalar → TGMusic → ⋮ → “Kısıtlanmış ayarlara izin ver”.",
+  "Песня, которую вы слушали полминуты в Spotify, Яндекс Музыке, YouTube и других приложениях, попадёт в плейлист этого приложения на странице музыки.": "Spotify, Yandex Music, YouTube veya başka bir uygulamada yarım dakika dinlediğiniz şarkı, müzik sayfasında o uygulamanın çalma listesine eklenir.",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dans",
+  "Электронная": "Elektronik",
+  "В ваших чатах пока нет музыки": "Sohbetlerinizde henüz müzik yok"
 }

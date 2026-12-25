@@ -7,8 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "base/weak_ptr.h"
 #include "base/timer.h"
+#include "base/weak_ptr.h"
 
 class History;
 
@@ -65,6 +65,7 @@ public:
 	void readTill(MsgId tillId);
 
 	[[nodiscard]] bool canDeleteMyTopic() const;
+	[[nodiscard]] bool hasNonServiceMessage() const;
 
 	[[nodiscard]] rpl::lifetime &lifetime() {
 		return _lifetime;

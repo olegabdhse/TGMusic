@@ -2860,6 +2860,14 @@ public:
 		std::vector<Track> favorites;
 		// The chart of Deezer, under the playlists.
 		std::vector<Track> chart;
+		// The first entry: what has not answered yet shows its shape, not
+		// an empty place.
+		bool chartLoading = true;
+		bool playlistsLoading = true;
+		bool chatsLoading = true;
+		bool favoritesLoading = true;
+		bool mixesLoading = true;
+		bool mixesStarter = false; // By genres, before the own ones.
 		// Search.
 		QString query;
 		std::vector<Track> foundHistory;
@@ -3089,7 +3097,7 @@ private:
 			return;
 		}
 		const auto over = hovered(cover);
-		MusicCovers::Paint(*p, cover, image, Px(12));
+		MusicCovers::PaintLoading(*p, cover, image, Px(12), subtitle + '|' + title, this);
 		if (over || playing) {
 			// "Play" on the cover on hover, the playing one is marked.
 			p->setPen(Qt::NoPen);
@@ -3162,7 +3170,10 @@ private:
 		{
 			auto y = top;
 			const auto &shown = forYouShown();
-			const auto starter = _data.forYou.empty() && !shown.empty();
+			const auto starter = _data.forYou.empty() && !_data.chatSongs.empty();
+			const auto popular = _data.forYou.empty()
+				&& _data.chatSongs.empty()
+				&& !_data.forYouLoading;
 			y += paintHeader(
 				p,
 				0,
@@ -3171,6 +3182,8 @@ private:
 				Window::Tr(u"Для вас"_q),
 				starter
 					? Window::Tr(u"Пока из ваших чатов — подбор подстроится, когда начнёте слушать"_q)
+					: popular
+					? Window::Tr(u"Самое популярное сейчас"_q)
 					: Window::Tr(u"По последним песням"_q));
 			listenPill(p, forYouWidth, top, [=] {
 				const auto &shown = forYouShown();
@@ -3180,15 +3193,26 @@ private:
 			});
 			const auto gap = Px(14);
 			const auto size = (forYouWidth - gap * 3) / 4;
-			if (shown.empty() && p) {
+			const auto picking = shown.empty()
+				&& (_data.forYouLoading || _data.chartLoading || _data.chatsLoading);
+			if (picking && p) {
+				// The shapes of the card and of the four songs.
+				const auto rowHeight = size + Px(52);
+				MusicCovers::PaintSkeleton(*p, QRect(0, y, size * 2 + gap, rowHeight * 2 - Px(10)), Px(16), this);
+				for (auto i = 0; i != 4; ++i) {
+					const auto x = (size + gap) * (2 + i % 2);
+					const auto yy = y + (i / 2) * rowHeight;
+					MusicCovers::PaintSkeleton(*p, QRect(x, yy, size, size), Px(14), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x, yy + size + Px(10), size * 7 / 10, Px(11)), Px(5), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x, yy + size + Px(28), size / 2, Px(9)), Px(4), this);
+				}
+			} else if (shown.empty() && p) {
 				p->setPen(st::windowSubTextFg);
 				p->setFont(FontOf(st::normalFont, 13));
 				p->drawText(
 					QRect(0, y, forYouWidth, Px(40)),
 					Qt::AlignLeft | Qt::AlignVCenter,
-					_data.forYouLoading
-						? Window::Tr(u"Подбираем…"_q)
-						: Window::Tr(u"Начните слушать музыку, чтобы мы могли подобрать треки для вас"_q));
+					Window::Tr(u"Начните слушать музыку, чтобы мы могли подобрать треки для вас"_q));
 			}
 			// The grid: the wave card takes two columns and two rows at the
 			// left, the four picked songs stand 2x2 at its right.
@@ -3200,6 +3224,9 @@ private:
 				if (p) {
 					_visual->setGeometry(card);
 					_visual->setShown(true);
+					if (!_visual->ready()) {
+						MusicCovers::PaintSkeleton(*p, card, Px(16), this);
+					}
 				}
 			} else if (p) {
 				_visual->setShown(false);
@@ -3219,10 +3246,37 @@ private:
 					[=] { if (play) play(forYouShown(), i); });
 			}
 			const auto forYouBottom = y
-				+ (withVisual ? (rowHeight * 2) : Px(40));
+				+ ((withVisual || picking) ? (rowHeight * 2) : Px(40));
 
 			auto playlistsBottom = top;
-			if (wide && !_data.playlists.empty()) {
+			if (wide && _data.playlists.empty() && _data.playlistsLoading) {
+				// The shapes of the playlists and of the chart.
+				const auto left = forYouWidth + Px(30);
+				const auto w = width - left;
+				const auto py = top + paintHeader(p, left, top, w, Window::Tr(u"Плейлисты"_q), QString()) + Px(18);
+				const auto colWidth = (w - Px(14)) / 2;
+				const auto coverSize = Px(112);
+				for (auto i = 0; p && i != 4; ++i) {
+					const auto x = left + (i % 2) * (colWidth + Px(14));
+					const auto yy = py + (i / 2) * (coverSize + Px(16));
+					const auto textLeft = x + coverSize + Px(12);
+					const auto textWidth = std::max(colWidth - coverSize - Px(12), Px(20));
+					MusicCovers::PaintSkeleton(*p, QRect(x, yy, coverSize, coverSize), Px(12), this);
+					MusicCovers::PaintSkeleton(*p, QRect(textLeft, yy + Px(34), textWidth * 9 / 10, Px(12)), Px(5), this);
+					MusicCovers::PaintSkeleton(*p, QRect(textLeft, yy + Px(72), textWidth / 2, Px(10)), Px(4), this);
+				}
+				playlistsBottom = py + 2 * (coverSize + Px(16));
+				auto cy = playlistsBottom + Px(8);
+				cy += paintHeader(p, left, cy, w, Window::Tr(u"Чарт"_q), Window::Tr(u"Самое популярное сейчас"_q)) + Px(6);
+				for (auto i = 0; p && i != 10; ++i) {
+					const auto x = left + (i / 5) * (colWidth + Px(14)) + Px(26);
+					const auto yy = cy + (i % 5) * Px(54);
+					MusicCovers::PaintSkeleton(*p, QRect(x, yy + Px(3), Px(42), Px(42)), Px(8), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x + Px(52), yy + Px(10), std::max(colWidth - Px(100), Px(20)), Px(11)), Px(5), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x + Px(52), yy + Px(29), std::max((colWidth - Px(100)) / 2, Px(20)), Px(9)), Px(4), this);
+				}
+				playlistsBottom = cy + 5 * Px(54);
+			} else if (wide && !_data.playlists.empty()) {
 				const auto left = forYouWidth + Px(30);
 				const auto w = width - left;
 				auto py = top + paintHeader(p, left, top, w, Window::Tr(u"Плейлисты"_q), QString()) + Px(18);
@@ -3295,7 +3349,7 @@ private:
 								Qt::AlignLeft | Qt::AlignVCenter,
 								QString::number(i + 1));
 							const auto cover = QRect(x + numberWidth, yy + (row.height() - Px(42)) / 2, Px(42), Px(42));
-							MusicCovers::Paint(*p, cover, CoverOf(track), Px(8));
+							MusicCovers::PaintLoading(*p, cover, CoverOf(track), Px(8), track.performer + '|' + track.title, this);
 							const auto textLeft = cover.right() + Px(10);
 							const auto textWidth = row.right() - textLeft;
 							const auto titleFont = FontOf(st::semiboldFont, 13);
@@ -3402,15 +3456,24 @@ private:
 					}
 				});
 			}
-			if (_data.chats.empty() && p) {
+			const auto waitChats = _data.chats.empty() && _data.chatsLoading;
+			if (waitChats && p) {
+				for (auto i = 0; i != 4; ++i) {
+					const auto yy = y + i * rowHeight;
+					MusicCovers::PaintSkeleton(*p, QRect(Px(6), yy + Px(5), Px(40), Px(40)), Px(20), this);
+					MusicCovers::PaintSkeleton(*p, QRect(Px(58), yy + Px(11), chatsWidth / 2, Px(11)), Px(5), this);
+					MusicCovers::PaintSkeleton(*p, QRect(Px(58), yy + Px(30), chatsWidth / 4, Px(9)), Px(4), this);
+				}
+			} else if (_data.chats.empty() && p) {
 				p->setPen(st::windowSubTextFg);
 				p->setFont(FontOf(st::normalFont, 13));
-				p->drawText(QRect(0, y, chatsWidth, Px(40)), Qt::AlignLeft | Qt::AlignVCenter, Window::Tr(u"Загрузка…"_q));
+				p->drawText(QRect(0, y, chatsWidth, Px(40)), Qt::AlignLeft | Qt::AlignVCenter, Window::Tr(u"В ваших чатах пока нет музыки"_q));
 			}
-			const auto chatsBottom = y + std::max(1, std::min(kChatsPerPage, int(_data.chats.size()))) * rowHeight;
+			const auto chatsBottom = y + std::max(waitChats ? 4 : 1, std::min(kChatsPerPage, int(_data.chats.size()))) * rowHeight;
 
 			auto mixesBottom = top;
-			if (!_data.mixes.empty()) {
+			const auto waitMixes = _data.mixes.empty() && _data.mixesLoading;
+			if (!_data.mixes.empty() || waitMixes) {
 				const auto left = wide ? (chatsWidth + Px(30)) : 0;
 				const auto mixesTop = wide ? top : (chatsBottom + Px(26));
 				const auto w = width - left;
@@ -3420,9 +3483,15 @@ private:
 					mixesTop,
 					w,
 					Window::Tr(u"Миксы"_q),
-					Window::Tr(u"Каждый день новые из вашей музыки и добавленные плейлисты"_q));
+					_data.mixesStarter ? Window::Tr(u"Самое популярное сейчас"_q) : Window::Tr(u"Каждый день новые из вашей музыки и добавленные плейлисты"_q));
 				const auto gap = Px(14);
 				const auto size = std::min(Px(156), (w - gap * 4) / 5);
+				for (auto i = 0; p && waitMixes && i != 5; ++i) {
+					const auto x = left + i * (size + gap);
+					MusicCovers::PaintSkeleton(*p, QRect(x, my, size, size), Px(14), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x + Px(2), my + size + Px(13), size * 7 / 10, Px(11)), Px(5), this);
+					MusicCovers::PaintSkeleton(*p, QRect(x + Px(2), my + size + Px(31), size / 2, Px(9)), Px(4), this);
+				}
 				for (auto i = 0; i != std::min(5, int(_data.mixes.size())); ++i) {
 					const auto &mix = _data.mixes[i];
 					const auto cover = QRect(left + i * (size + gap), my, size, size);
@@ -3466,7 +3535,12 @@ private:
 			Window::Tr(u"Любимые"_q),
 			Window::Tr(u"Музыка вашего профиля — сердечко в плеере добавляет сюда"_q),
 			_data.favorites,
-			Window::Tr(u"Нажмите сердечко в плеере — песня появится здесь и в профиле"_q));
+			Window::Tr(u"Нажмите сердечко в плеере — песня появится здесь и в профиле"_q),
+			_data.favoritesLoading);
+		if (_data.chatSongs.empty() && !_data.chatsLoading) {
+			_shelfRects[0] = QRect();
+			return top; // No music in the chats: said above already.
+		}
 		top = layoutShelf(
 			p,
 			top,
@@ -3475,7 +3549,8 @@ private:
 			Window::Tr(u"Песни из ваших чатов"_q),
 			Window::Tr(u"Последнее, что присылали в чаты и каналы"_q),
 			_data.chatSongs,
-			Window::Tr(u"Загрузка…"_q));
+			QString(),
+			_data.chatsLoading);
 		return top;
 	}
 
@@ -3487,7 +3562,8 @@ private:
 			const QString &title,
 			const QString &subtitle,
 			const std::vector<Track> &tracks,
-			const QString &empty) {
+			const QString &empty,
+			bool loading) {
 		auto y = top;
 		y += paintHeader(p, 0, y, width - Px(200), title, subtitle);
 		const auto gap = Px(14);
@@ -3521,7 +3597,14 @@ private:
 				play(tracks, 0);
 			}
 		});
-		if (!count && p) {
+		if (!count && loading && p) {
+			for (auto i = 0; i != visible; ++i) {
+				const auto x = i * (size + gap);
+				MusicCovers::PaintSkeleton(*p, QRect(x, y, size, size), Px(14), this);
+				MusicCovers::PaintSkeleton(*p, QRect(x, y + size + Px(10), size * 7 / 10, Px(11)), Px(5), this);
+				MusicCovers::PaintSkeleton(*p, QRect(x, y + size + Px(28), size / 2, Px(9)), Px(4), this);
+			}
+		} else if (!count && p) {
 			p->setPen(st::windowSubTextFg);
 			p->setFont(FontOf(st::normalFont, 13));
 			p->drawText(
@@ -3681,6 +3764,20 @@ private:
 		const auto nameFont = FontOf(st::normalFont, 14);
 		const auto dimFont = FontOf(st::normalFont, 12);
 		const auto &tracks = playlist.tracks;
+		// Only the cards on the screen are painted: a long list asked for
+		// all its covers at once.
+		const auto seenTop = shift + headerHeight;
+		const auto seenBottom = shift
+			+ (parentWidget() ? parentWidget()->height() : height());
+		if (tracks.empty() && playlist.deezerId && p) {
+			for (auto i = 0; i != 6 * columns; ++i) {
+				const auto x = pad + (i % columns) * (cardWidth + gap);
+				const auto y = top + (i / columns) * (cardHeight + Px(10));
+				MusicCovers::PaintSkeleton(*p, QRect(x + Px(9), y + Px(9), Px(56), Px(56)), Px(8), this);
+				MusicCovers::PaintSkeleton(*p, QRect(x + Px(79), y + Px(20), cardWidth / 2, Px(12)), Px(5), this);
+				MusicCovers::PaintSkeleton(*p, QRect(x + Px(79), y + Px(43), cardWidth / 4, Px(10)), Px(4), this);
+			}
+		}
 		for (auto i = 0; i != int(tracks.size()); ++i) {
 			const auto &track = tracks[i];
 			const auto card = QRect(
@@ -3688,13 +3785,13 @@ private:
 				top + (i / columns) * (cardHeight + Px(10)),
 				cardWidth,
 				cardHeight);
-			if (p) {
+			if (p && card.bottom() >= seenTop && card.y() <= seenBottom) {
 				const auto playing = isPlaying(track);
 				p->setPen(QPen(st::windowBgRipple, Px(1)));
 				p->setBrush(hovered(card) ? st::windowBgRipple : st::windowBgOver);
 				p->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), Px(10), Px(10));
 				const auto coverRect = QRect(card.x() + Px(9), card.y() + Px(9), Px(56), Px(56));
-				MusicCovers::Paint(*p, coverRect, CoverOf(track), Px(8));
+				MusicCovers::PaintLoading(*p, coverRect, CoverOf(track), Px(8), track.performer + '|' + track.title, this);
 				const auto textLeft = coverRect.right() + Px(14);
 				const auto textWidth = card.right() - textLeft - Px(64);
 				p->setPen(playing ? st::windowActiveTextFg : st::windowBoldFg);
@@ -3744,7 +3841,9 @@ private:
 				});
 			}
 		}
-		const auto rows = (int(tracks.size()) + columns - 1) / columns;
+		const auto rows = (tracks.empty() && playlist.deezerId)
+			? 6
+			: ((int(tracks.size()) + columns - 1) / columns);
 		const auto result = top + rows * (cardHeight + Px(10)) + Px(20);
 		if (p) {
 			p->restore();
@@ -4137,6 +4236,7 @@ public:
 		bool pending = false; // Chosen, being found and loaded.
 		bool remote = false; // The song of the device this one controls.
 		bool locked = false; // A command to it is not confirmed yet.
+		bool loading = false; // Linked, its first state is on its way.
 		QImage cover;
 	};
 
@@ -4157,6 +4257,7 @@ public:
 			&& (now.pending == _now.pending)
 			&& (now.remote == _now.remote)
 			&& (now.locked == _now.locked)
+			&& (now.loading == _now.loading)
 			&& (now.length == _now.length)
 			&& (now.cover.cacheKey() == _now.cover.cacheKey());
 		if (now.pending != _now.pending) {
@@ -4329,7 +4430,11 @@ protected:
 		// The album player.
 		const auto coverSize = std::min(inner, playerHeight - Px(190) - Px(32));
 		const auto cover = QRect((width() - coverSize) / 2, playerTop, coverSize, coverSize);
-		if (_now.document || _now.outside || _now.pending || _now.remote) {
+		if (_now.loading) {
+			MusicCovers::PaintSkeleton(p, cover, Px(18), this);
+		} else if (_now.remote) {
+			MusicCovers::PaintLoading(p, cover, _now.cover, Px(18), _now.performer + '|' + _now.title, this);
+		} else if (_now.document || _now.outside || _now.pending) {
 			MusicCovers::Paint(p, cover, (_now.outside || _now.pending || _now.remote) ? _now.cover : MusicCovers::Get(_now.document, _now.id), Px(18));
 		} else {
 			// Nothing plays: a plain card with a note, as in the TG Check app.
@@ -4368,6 +4473,10 @@ protected:
 		const auto titleFont = FontOf(st::semiboldFont, 16);
 		p.setPen(st::windowBoldFg);
 		p.setFont(titleFont);
+		if (_now.loading) {
+			MusicCovers::PaintSkeleton(p, QRect((width() - Px(180)) / 2, y + Px(5), Px(180), Px(14)), Px(7), this);
+			MusicCovers::PaintSkeleton(p, QRect((width() - Px(110)) / 2, y + Px(29), Px(110), Px(11)), Px(5), this);
+		}
 		p.drawText(QRect(pad, y, inner, Px(24)), Qt::AlignCenter, Elided(titleFont, (_now.document || _now.outside || _now.pending || _now.remote) ? _now.title : Window::Tr(u"Ничего не играет"_q), inner));
 		y += Px(24);
 		if (_now.document || _now.outside || _now.pending || _now.remote) {
@@ -4550,7 +4659,9 @@ protected:
 		const auto pad = Px(14);
 		const auto coverSize = height() - pad * 2;
 		const auto cover = QRect(pad, pad, coverSize, coverSize);
-		if (has) {
+		if (_now.loading) {
+			MusicCovers::PaintSkeleton(p, cover, Px(10), this);
+		} else if (has) {
 			MusicCovers::Paint(p, cover, (_now.outside || _now.pending || _now.remote) ? _now.cover : MusicCovers::Get(_now.document, _now.id), Px(10));
 		} else {
 			p.setPen(Qt::NoPen);
@@ -4864,6 +4975,16 @@ public:
 		setMouseTracking(true);
 		loadHistory();
 		loadChart();
+		// Nothing waits forever: no answer in this time is said in words.
+		base::call_delayed(25000, this, [=] {
+			updateHome([](MusicHome::Data &data) {
+				data.chartLoading = false;
+				data.playlistsLoading = false;
+				data.chatsLoading = false;
+				data.favoritesLoading = false;
+				data.mixesLoading = false;
+			});
+		});
 		_search->changes() | rpl::on_next([=] {
 			_searchTimer.callOnce(kSearchDelay);
 		}, lifetime());
@@ -4942,6 +5063,10 @@ public:
 		requestForYou();
 		rebuildMixes();
 		_side->setHistory(_history);
+		base::call_delayed(1500, this, [=] {
+			warmUp();
+			prefetchPlaylists();
+		});
 	}
 
 	// For the side player in chats: the same "For you", mixes and favorites.
@@ -5498,6 +5623,7 @@ private:
 		if (!shelves.chart.empty()) {
 			updateHome([&](MusicHome::Data &data) {
 				data.chart = shelves.chart;
+				data.chartLoading = false;
 			});
 			if (crl::now() - shelves.chartLoaded < 3600 * crl::time(1000)) {
 				return;
@@ -5506,13 +5632,30 @@ private:
 		MusicCovers::Deezer(u"chart/0/tracks"_q, { { u"limit"_q, u"20"_q } }, crl::guard(this, [=](QJsonObject root) {
 			auto tracks = TracksFromDeezer(root);
 			if (tracks.empty()) {
+				// No connection yet (the first start): asked again.
+				if (currentHome().chart.empty() && ++_chartTries < 20) {
+					base::call_delayed(5000, this, [=] {
+						loadChart();
+					});
+				}
 				return;
 			}
 			Shelves().chart = tracks;
 			Shelves().chartLoaded = crl::now();
 			updateHome([&](MusicHome::Data &data) {
 				data.chart = std::move(tracks);
+				data.chartLoading = false;
 			});
+			if (_chartTries > 0) {
+				// The connection came: the others missed it too.
+				_chartTries = 0;
+				if (currentHome().playlists.empty()) {
+					requestPlaylists(true);
+				}
+				if (_builtMixes.empty()) {
+					rebuildMixes();
+				}
+			}
 		}));
 	}
 
@@ -5543,7 +5686,11 @@ private:
 		// the screen of the playlist for up to 3 s.
 		const auto openedKey = [](const MusicHome::Data &data) {
 			return data.opened
-				? (data.opened->title + QChar(1) + QString::number(data.opened->deezerId))
+				? (data.opened->title
+					+ QChar(1)
+					+ QString::number(data.opened->deezerId)
+					+ QChar(1)
+					+ QString::number(data.opened->tracks.size()))
 				: QString();
 		};
 		const auto pageChanged = (openedKey(_home->data()) != openedKey(data))
@@ -5571,6 +5718,9 @@ private:
 				const std::vector<Track> &before,
 				const std::vector<Track> &after,
 				int limit) {
+			if (before.empty()) {
+				return; // Nothing to keep there: shown at once.
+			}
 			for (auto i = 0; i != std::min(limit, int(after.size())); ++i) {
 				const auto &track = after[i];
 				const auto known = ranges::any_of(before, [&](const Track &t) {
@@ -5712,7 +5862,13 @@ private:
 			// there, its buttons control it.
 			if (Cast::CurrentMode(_session) == Cast::Mode::Remote) {
 				const auto remote = Cast::Remote(_session);
-				if (!remote.valid()) {
+				if (remote.waiting) {
+					_castTimer.cancel();
+					auto now = MusicSide::Now();
+					now.remote = now.pending = now.loading = true;
+					_side->setNow(std::move(now));
+					return;
+				} else if (!remote.valid()) {
 					// Nothing plays there.
 					_castTimer.cancel();
 					_side->setNow(MusicSide::Now());
@@ -6155,7 +6311,17 @@ private:
 				data.favorites = std::move(favorites);
 			});
 		};
-		saved.changed() | rpl::filter(rpl::mappers::_1 == self) | rpl::on_next(refresh, lifetime());
+		saved.changed() | rpl::filter(rpl::mappers::_1 == self) | rpl::on_next([=] {
+			refresh();
+			updateHome([](MusicHome::Data &data) {
+				data.favoritesLoading = false;
+			});
+		}, lifetime());
+		base::call_delayed(5000, this, [=] {
+			updateHome([](MusicHome::Data &data) {
+				data.favoritesLoading = false;
+			});
+		});
 		saved.loadMore(self);
 		refresh();
 	}
@@ -6642,6 +6808,9 @@ private:
 			updateHome([&](MusicHome::Data &data) {
 				data.chats = std::move(byPeer);
 				data.chatSongs = std::move(songs);
+				if (last) {
+					data.chatsLoading = false;
+				}
 			});
 		}));
 	}
@@ -6675,6 +6844,14 @@ private:
 		if (playlist.label.isEmpty()) {
 			playlist.label = Window::Tr(u"ПЛЕЙЛИСТ"_q);
 		}
+		if (id && playlist.tracks.empty()) {
+			// The songs may have come since the tile was painted.
+			for (const auto &known : currentHome().playlists) {
+				if (known.deezerId == id) {
+					playlist.tracks = known.tracks;
+				}
+			}
+		}
 		updateHome([&](MusicHome::Data &data) {
 			data.opened = playlist;
 		});
@@ -6685,11 +6862,66 @@ private:
 		MusicCovers::Deezer(u"playlist/%1/tracks"_q.arg(id), { { u"limit"_q, u"100"_q } }, crl::guard(this, [=](QJsonObject root) {
 			auto tracks = TracksFromDeezer(root);
 			updateHome([&](MusicHome::Data &data) {
+				for (auto &known : data.playlists) {
+					if (known.deezerId == id) {
+						known.tracks = tracks;
+					}
+				}
 				if (data.opened && data.opened->deezerId == id) {
 					data.opened->tracks = std::move(tracks);
 				}
 			});
 		}));
+	}
+
+	// The songs of the playlists on the page are asked ahead and kept on
+	// the disk: a playlist opens with its songs, not with a wait for them.
+	void prefetchPlaylists() {
+		for (const auto &playlist : currentHome().playlists) {
+			const auto id = playlist.deezerId;
+			if (!id || !playlist.tracks.empty()) {
+				continue;
+			}
+			MusicCovers::Deezer(u"playlist/%1/tracks"_q.arg(id), { { u"limit"_q, u"100"_q } }, crl::guard(this, [=](QJsonObject root) {
+				const auto tracks = TracksFromDeezer(root);
+				if (tracks.empty()) {
+					return;
+				}
+				updateHome([&](MusicHome::Data &data) {
+					for (auto &known : data.playlists) {
+						if (known.deezerId == id && known.tracks.empty()) {
+							known.tracks = tracks;
+						}
+					}
+				});
+				savePickedPlaylists(currentHome().playlists);
+				// The covers of the first cards, for the disk.
+				for (auto i = 0; i != std::min(8, int(tracks.size())); ++i) {
+					(void)CoverOf(tracks[i]);
+				}
+			}));
+		}
+	}
+
+	// Before the first show: the covers of the first screen come to the
+	// memory while the page is still hidden.
+	void warmUp() {
+		const auto &data = currentHome();
+		const auto ask = [](const std::vector<Track> &tracks, int limit) {
+			for (auto i = 0; i != std::min(limit, int(tracks.size())); ++i) {
+				(void)CoverOf(tracks[i]);
+			}
+		};
+		ask(data.forYou, 4);
+		ask(data.chart, 10);
+		ask(data.chatSongs, 8);
+		ask(data.favorites, 8);
+		for (auto i = 0; i != std::min(5, int(data.mixes.size())); ++i) {
+			ask(data.mixes[i].tracks, 1);
+		}
+		for (const auto &playlist : data.playlists) {
+			(void)MusicCovers::GetByUrl(playlist.coverUrl);
+		}
 	}
 
 	[[nodiscard]] QString HistorySeeds() const {
@@ -7047,6 +7279,7 @@ private:
 			playlist.deezerId = qint64(object.value(u"id"_q).toDouble());
 			playlist.coverUrl = object.value(u"cover"_q).toString();
 			playlist.subtitle = object.value(u"subtitle"_q).toString();
+			playlist.tracks = TracksFromJson(object.value(u"tracks"_q));
 			if (playlist.deezerId) {
 				playlists.push_back(std::move(playlist));
 			}
@@ -7064,6 +7297,7 @@ private:
 				{ u"id"_q, double(playlist.deezerId) },
 				{ u"cover"_q, playlist.coverUrl },
 				{ u"subtitle"_q, playlist.subtitle },
+				{ u"tracks"_q, TracksToJson(playlist.tracks) },
 			});
 		}
 		auto file = QFile(PlaylistsFile());
@@ -7236,6 +7470,13 @@ private:
 			// remembered, the next try picks by them.
 			_playlistSeeds = hits.empty() ? QString() : seeds;
 			_playlistsPickedAt = base::unixtime::now();
+			for (auto &playlist : *picked) {
+				for (const auto &known : currentHome().playlists) {
+					if (known.deezerId == playlist.deezerId) {
+						playlist.tracks = known.tracks;
+					}
+				}
+			}
 			savePickedPlaylists(*picked);
 			auto now = base::flat_set<qint64>();
 			for (const auto &playlist : *picked) {
@@ -7247,6 +7488,7 @@ private:
 					data.playlists = *picked;
 				});
 			}
+			prefetchPlaylists();
 		});
 		const auto chart = crl::guard(this, [=] {
 			if (int(picked->size()) >= kPlaylistsShown) {
@@ -7413,13 +7655,75 @@ private:
 		}
 	}
 
+	// Nothing listened yet: the popular songs of the genres, so the first
+	// entry has what to play; the own mixes come after three songs.
+	void loadStarterMixes() {
+		const auto generation = ++_mixGeneration;
+		_starterMixes = true;
+		publishMixes();
+		struct Genre {
+			int id = 0;
+			QString title;
+			QColor from;
+			QColor to;
+		};
+		const auto genres = std::vector<Genre>{
+			{ 132, Window::Tr(u"Поп"_q), QColor(0xC0, 0x56, 0x8A), QColor(0x8E, 0x6B, 0xF5) },
+			{ 116, Window::Tr(u"Хип-хоп"_q), QColor(0xE0, 0x6C, 0x4A), QColor(0xC2, 0x3B, 0x5B) },
+			{ 152, Window::Tr(u"Рок"_q), QColor(0x2A, 0x8B, 0xC9), QColor(0x2F, 0xA8, 0x8E) },
+			{ 113, Window::Tr(u"Танцевальная"_q), QColor(0x5B, 0x5F, 0xD6), QColor(0x8E, 0x4B, 0xC9) },
+			{ 106, Window::Tr(u"Электронная"_q), QColor(0x1F, 0x9A, 0xA8), QColor(0x3A, 0x55, 0xC8) },
+		};
+		const auto all = std::make_shared<std::vector<Playlist>>(genres.size());
+		const auto left = std::make_shared<int>(int(genres.size()));
+		for (auto i = 0; i != int(genres.size()); ++i) {
+			const auto genre = genres[i];
+			MusicCovers::Deezer(u"chart/%1/tracks"_q.arg(genre.id), { { u"limit"_q, u"30"_q } }, crl::guard(this, [=](QJsonObject root) {
+				if (generation != _mixGeneration) {
+					return;
+				}
+				(*all)[i] = Playlist{
+					.title = genre.title,
+					.label = Window::Tr(u"МИКС"_q),
+					.tracks = TracksFromDeezer(root),
+					.from = genre.from,
+					.to = genre.to,
+				};
+				if (--*left > 0) {
+					return;
+				}
+				auto built = std::vector<Playlist>();
+				auto covers = base::flat_set<QString>();
+				for (auto &mix : *all) {
+					auto &tracks = mix.tracks;
+					if (int(tracks.size()) < kMixMin) {
+						continue;
+					}
+					// The charts share songs: each cover is another one.
+					const auto first = ranges::find_if(tracks, [&](const Track &t) {
+						return !covers.contains(SongKey(t));
+					});
+					if (first != end(tracks)) {
+						std::rotate(begin(tracks), first, first + 1);
+					}
+					covers.emplace(SongKey(tracks.front()));
+					mix.subtitle = MainArtist(tracks[0]) + u", "_q + MainArtist(tracks[1]);
+					built.push_back(std::move(mix));
+				}
+				if (!built.empty()) {
+					_builtMixes = std::move(built);
+					publishMixes();
+				}
+			}));
+		}
+	}
+
 	void rebuildMixes() {
 		if (_history.size() < 3) {
-			updateHome([](MusicHome::Data &data) {
-				data.mixes.clear();
-			});
+			loadStarterMixes();
 			return;
 		}
+		_starterMixes = false;
 		const auto generation = ++_mixGeneration;
 		_mixTitles.clear();
 		_builtMixes.clear();
@@ -7701,8 +8005,14 @@ private:
 		});
 		auto all = _imported;
 		all.insert(end(all), mixes.begin(), mixes.end());
+		const auto starter = _starterMixes && _imported.empty();
+		const auto built = !_builtMixes.empty();
 		updateHome([&](MusicHome::Data &data) {
 			data.mixes = std::move(all);
+			data.mixesStarter = starter;
+			if (built) {
+				data.mixesLoading = false;
+			}
 		});
 	}
 
@@ -8099,6 +8409,9 @@ private:
 			// quietly, as in C#.
 			requestForYou(false);
 			requestPlaylists();
+			if (_starterMixes && _history.size() >= 3) {
+				rebuildMixes();
+			}
 		}
 		if (_history.size() > kHistoryLimit) {
 			_history.resize(kHistoryLimit);
@@ -8156,6 +8469,8 @@ private:
 	bool _homeWaiting = false;
 	bool _cacheLoaded = false;
 	bool _chatsFromCache = false;
+	bool _starterMixes = false;
+	int _chartTries = 0;
 	base::Timer _saveCacheTimer{ [=] { saveCache(); } };
 	QString _nextSeeds;
 	base::flat_set<QString> _playedNow;
@@ -8266,43 +8581,40 @@ public:
 			}
 		});
 		Lyrics::Updates() | rpl::on_next([=] { update(); }, lifetime());
-		LOG(("TG Check side: made for account %1").arg(_session->userId().bare));
 		setupPlayer();
 		hide();
 	}
-	std::optional<bool> _loggedShown;
-	std::optional<bool> _loggedPlayer;
-public:
 
 	[[nodiscard]] int targetWidth() const {
 		return strip() ? Px(62) : fullWidth();
 	}
 	[[nodiscard]] int panelWidth() const {
-		return int(std::round(_width.value(targetWidth())));
+		if (_appearTo == 0. && !_appear.animating()) {
+			return 0;
+		}
+		// Not zero while it moves: a card without a width is not placed.
+		return std::max(int(std::round(
+			_width.value(targetWidth()) * _appear.value(_appearTo))), 1);
 	}
 
 	void refreshVisibility() {
 		const auto shown = _active && !MusicPageShown(_controller);
-		if (shown != _loggedShown) {
-			_loggedShown = shown;
-			LOG(("TG Check side: %1, active %2, page shown %3, hidden %4, size %5x%6, account %7"
-				).arg(shown ? u"to show"_q : u"to hide"_q
-				).arg(_active ? 1 : 0
-				).arg(MusicPageShown(_controller) ? 1 : 0
-				).arg(isHidden() ? 1 : 0
-				).arg(width()
-				).arg(height()
-				).arg(_session->userId().bare));
-		}
 		if (shown) {
 			_hideTimer.cancel();
 			if (isHidden()) {
+				if (base::take(_coveredByPage)) {
+					// The page above is gone: the player was there all along.
+					_appear.stop();
+					_appearTo = 1.;
+				}
 				show();
-				RelayoutMainPublic(_controller);
+				applyAppear();
 			}
+			animateAppear(true);
 		} else if (!isHidden()) {
 			// Between two songs the player is stopped for a moment: the
 			// panel stays, it used to hide and open again on every song.
+			_coveredByPage = _active && MusicPageShown(_controller);
 			_hideTimer.callOnce(MusicPageShown(_controller) ? 0 : 1500);
 		}
 	}
@@ -8346,7 +8658,13 @@ protected:
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowBg);
 		p.drawRoundedRect(QRectF(rect()), Px(14), Px(14));
-		if (!boardTop() && _width.animating() && _widthTo != _widthFrom) {
+		if (_appear.animating()) {
+			const auto k = _appear.value(_appearTo);
+			p.setOpacity(k * k);
+			if (boardTop()) {
+				p.translate(0, height() - Px(76));
+			}
+		} else if (!boardTop() && _width.animating() && _widthTo != _widthFrom) {
 			const auto k = std::clamp(
 				(_width.value(_widthTo) - _widthFrom)
 					/ double(_widthTo - _widthFrom),
@@ -8687,17 +9005,90 @@ private:
 		update();
 	}
 
+	// The player comes out from its edge and goes back there: the chat
+	// follows its width (the bar at the top: its height).
+	void animateAppear(bool shown) {
+		const auto to = shown ? 1. : 0.;
+		if (_appearTo == to) {
+			return;
+		}
+		const auto from = _appear.value(_appearTo);
+		_appearTo = to;
+		_appear.start([=] {
+			applyAppear();
+			if (!_appear.animating() && _appearTo == 0.) {
+				finishHide();
+			}
+		}, from, to, shown ? 280 : 220, shown
+			? anim::easeOutCubic
+			: anim::sineInOut);
+		applyAppear();
+	}
+
+	void applyAppear() {
+		setProperty("tgcheckAppear", _appear.value(_appearTo));
+		setProperty("panelWidth", panelWidth());
+		RelayoutMainPublic(_controller);
+		update();
+	}
+
+	void finishHide() {
+		_appear.stop();
+		_appearTo = 0.;
+		setProperty("tgcheckAppear", 0.);
+		setProperty("panelWidth", panelWidth());
+		hide();
+		// The next time the songs from the chats come in another order.
+		_chatsSource = 0;
+		RelayoutMainPublic(_controller);
+	}
+
+	// The cover of the song playing: the shape of it while it is on its
+	// way, and a soft change from the one before.
+	void paintNowCover(QPainter &p, QRect rect, const QImage &image, int radius) {
+		if (_loading) {
+			MusicCovers::PaintSkeleton(p, rect, radius, this);
+			return;
+		}
+		if (image.cacheKey() != _coverNow.cacheKey()) {
+			_coverWas = std::exchange(_coverNow, image);
+			_coverFade.stop();
+			if (!_coverWas.isNull() && !image.isNull()) {
+				_coverFade.start([=] { update(); }, 0., 1., 240, anim::sineInOut);
+			}
+		}
+		const auto shown = _coverFade.value(1.);
+		if (shown < 1. && !_coverWas.isNull()) {
+			const auto was = p.opacity();
+			MusicCovers::Paint(p, rect, _coverWas, radius);
+			p.setOpacity(was * shown);
+			MusicCovers::Paint(p, rect, image, radius);
+			p.setOpacity(was);
+		} else if (_remote) {
+			MusicCovers::PaintLoading(p, rect, image, radius, _performer + '|' + _title, this);
+		} else {
+			MusicCovers::Paint(p, rect, image, radius);
+		}
+	}
+
+	// The names of a song that is not known yet.
+	void paintNamesLoading(QPainter &p, QRect title, QRect performer, std::optional<QColor> color = {}) {
+		const auto line = [&](QRect rect, int height) {
+			const auto shape = QRect(rect.x(), rect.y() + (rect.height() - height) / 2, rect.width(), height);
+			MusicCovers::PaintSkeleton(p, shape, height / 2, this, color);
+		};
+		line(title, Px(13));
+		line(performer, Px(10));
+	}
+
 	void applyVisibility() {
 		const auto shown = _active && !MusicPageShown(_controller);
 		if (!shown && !isHidden()) {
-			LOG(("TG Check side: hidden, active %1, page shown %2, cast mode %3"
-				).arg(_active ? 1 : 0
-				).arg(MusicPageShown(_controller) ? 1 : 0
-				).arg(int(Cast::CurrentMode(_session))));
-			hide();
-			// The next time the songs from the chats come in another order.
-			_chatsSource = 0;
-			RelayoutMainPublic(_controller);
+			if (MusicPageShown(_controller) || window()->isMinimized()) {
+				finishHide(); // Covered by the page: nothing to be seen.
+			} else {
+				animateAppear(false);
+			}
 		}
 	}
 
@@ -8997,7 +9388,7 @@ private:
 	}
 
 	void paintTopBar(QPainter &p) {
-		const auto h = height();
+		const auto h = Px(76); // Its height while it slides out too.
 		const auto pad = Px(12);
 		const auto coverSize = std::min(h - pad * 2, Px(56));
 		// By the width: 0 narrow (the main buttons only), 1 small (with the
@@ -9082,7 +9473,7 @@ private:
 						p.drawRoundedRect(QRectF(row.marginsAdded({ Px(3), Px(2), Px(3), Px(2) })), Px(6), Px(6));
 					}
 					const auto mini = QRect(row.x(), row.y() + Px(2), Px(28), Px(28));
-					MusicCovers::Paint(p, mini, CoverOf(ahead[i]), Px(5));
+					MusicCovers::PaintLoading(p, mini, CoverOf(ahead[i]), Px(5), ahead[i].performer + '|' + ahead[i].title, this);
 					const auto font = FontOf(st::normalFont, 11);
 					p.setFont(font);
 					p.setPen(hover ? st::windowBoldFg : st::windowSubTextFg);
@@ -9097,7 +9488,7 @@ private:
 				p.drawRect(QRect(pad + queueWidth - Px(12), h / 2 - Px(22), Px(1), Px(44)));
 			}
 		}
-		MusicCovers::Paint(p, cover, coverImage, Px(8));
+		paintNowCover(p, cover, coverImage, Px(8));
 		const auto frameT = stepWave();
 		if (_playing) {
 			// A small equalizer at the corner of the cover while it plays.
@@ -9297,7 +9688,15 @@ private:
 			Px(40));
 		const auto titleFont = FontOf(st::semiboldFont, 14);
 		const auto subFont = FontOf(st::normalFont, 12);
-		const auto titleWidth = std::min(QFontMetrics(titleFont).horizontalAdvance(_title), textRoom);
+		const auto titleWidth = _loading
+			? std::min(textRoom, Px(130))
+			: std::min(QFontMetrics(titleFont).horizontalAdvance(_title), textRoom);
+		if (_loading) {
+			paintNamesLoading(
+				p,
+				QRect(textLeft, h / 2 - Px(20), std::min(textRoom, Px(130)), Px(18)),
+				QRect(textLeft, h / 2 + Px(1), 0, Px(18)));
+		}
 		p.setPen(st::windowBoldFg);
 		p.setFont(titleFont);
 		p.drawText(QRect(textLeft, h / 2 - Px(20), textRoom, Px(20)), Qt::AlignLeft | Qt::AlignVCenter, Elided(titleFont, _title, textRoom));
@@ -9538,7 +9937,7 @@ private:
 		paintArrowButton(p, expand, atLeft);
 		_hits.push_back({ expand, [=] { setCollapsed(false); } });
 		const auto cover = QRect((width() - Px(44)) / 2, expand.bottom() + Px(10), Px(44), Px(44));
-		MusicCovers::Paint(p, cover, nowCover(), Px(10));
+		paintNowCover(p, cover, nowCover(), Px(10));
 		_hits.push_back({ cover, [=] { setCollapsed(false); } });
 		paintPlayButton(p, QRect((width() - Px(40)) / 2, cover.bottom() + Px(12), Px(40), Px(40)));
 		const auto skipTop = cover.bottom() + Px(60);
@@ -9551,7 +9950,7 @@ private:
 			std::max(
 				QFontMetrics(FontOf(st::semiboldFont, 13)).horizontalAdvance(_title),
 				QFontMetrics(FontOf(st::normalFont, 11)).horizontalAdvance(_performer)) + Px(4),
-			Px(40),
+			Px(_loading ? 120 : 40),
 			Px(220));
 		p.save();
 		if (atLeft) {
@@ -9561,6 +9960,9 @@ private:
 		} else {
 			p.translate(width() / 2. + Px(10), textTop);
 			p.rotate(90);
+		}
+		if (_loading) {
+			paintNamesLoading(p, QRect(0, 0, textLength, Px(18)), QRect(0, Px(18), textLength * 2 / 3, Px(16)));
 		}
 		const auto font = FontOf(st::semiboldFont, 13);
 		p.setPen(st::windowBoldFg);
@@ -9754,7 +10156,7 @@ private:
 					p.drawRoundedRect(QRectF(row).adjusted(0, Px(2), 0, -Px(2)), Px(10), Px(10));
 				}
 				const auto cover = QRect(row.x() + Px(8), row.y() + Px(7), Px(38), Px(38));
-				MusicCovers::Paint(p, cover, CoverOf(track), Px(8));
+				MusicCovers::PaintLoading(p, cover, CoverOf(track), Px(8), track.performer + '|' + track.title, this);
 				const auto textLeft = cover.right() + Px(10);
 				const auto textWidth = row.right() - textLeft - Px(48);
 				p.setPen(playing ? st::windowActiveTextFg : st::windowBoldFg);
@@ -9789,7 +10191,7 @@ private:
 			if (rect.bottom() < _listRect.y() || rect.y() > _listRect.bottom()) {
 				return;
 			}
-			MusicCovers::Paint(p, rect, image, Px(12));
+			MusicCovers::PaintLoading(p, rect, image, Px(12), subtitle + '|' + title, this);
 			auto shade = QLinearGradient(rect.topLeft(), rect.bottomLeft());
 			shade.setColorAt(0.45, QColor(0, 0, 0, 0));
 			shade.setColorAt(1., QColor(0, 0, 0, 0xB0));
@@ -9907,6 +10309,20 @@ private:
 				}
 				y += Px(10);
 			}
+			if (data.forYou.empty()
+				&& (data.forYouLoading
+					|| (data.chart.empty() && data.chartLoading))
+				&& sectionShown(u"foryou"_q)) {
+				header(Window::Tr(u"Для вас"_q));
+				const auto gap = Px(8);
+				const auto big = (inner - gap) * 62 / 100;
+				const auto small = (big - gap) / 2;
+				const auto right = pad + big + gap;
+				MusicCovers::PaintSkeleton(p, QRect(pad, y, big, big), Px(12), this);
+				MusicCovers::PaintSkeleton(p, QRect(right, y, inner - big - gap, small), Px(12), this);
+				MusicCovers::PaintSkeleton(p, QRect(right, y + small + gap, inner - big - gap, small), Px(12), this);
+				y += big + gap + Px(10);
+			}
 			// Mixes.
 			if (!data.mixes.empty() && sectionShown(u"mixes"_q)) {
 				// A shelf of two, with the arrows and the touchpad, as the
@@ -10020,7 +10436,7 @@ private:
 					if (rect.bottom() + Px(44) < _listRect.y() || rect.y() > _listRect.bottom()) {
 						continue;
 					}
-					MusicCovers::Paint(p, rect, CoverOf(track), Px(12));
+					MusicCovers::PaintLoading(p, rect, CoverOf(track), Px(12), track.performer + '|' + track.title, this);
 					const auto playing = (track.id && track.id == _id);
 					if ((rect.contains(_mouse) && _listRect.contains(_mouse)) || playing) {
 						p.setPen(Qt::NoPen);
@@ -10141,7 +10557,7 @@ private:
 		const auto cover = bigCover
 			? QRect(card.center().x() - bigSize / 2, card.y() + Px(18), bigSize, bigSize)
 			: QRect(card.x() + Px(14), card.y() + Px(14), Px(112), Px(112));
-		MusicCovers::Paint(p, cover, image, Px(12));
+		paintNowCover(p, cover, image, Px(12));
 		const auto textLeft = cover.right() + Px(14);
 		// The small cover: the heart and the karaoke button stand at the
 		// top right, the lines end before them (the title ran under them).
@@ -10149,6 +10565,16 @@ private:
 			card.right() - textLeft - (bigCover ? Px(36) : Px(76)),
 			Px(40));
 		const auto titleFont = FontOf(st::semiboldFont, 16);
+		if (_loading) {
+			const auto light = QColor(255, 255, 255, 0x30);
+			if (bigCover) {
+				const auto middle = card.center().x();
+				const auto y = cover.bottom() + Px(8);
+				paintNamesLoading(p, QRect(middle - Px(80), y, Px(160), Px(22)), QRect(middle - Px(50), y + Px(22), Px(100), Px(22)), light);
+			} else {
+				paintNamesLoading(p, QRect(textLeft, cover.y() + Px(28), textWidth * 9 / 10, Px(22)), QRect(textLeft, cover.y() + Px(54), textWidth * 3 / 5, Px(18)), light);
+			}
+		}
 		p.setPen(Qt::white);
 		p.setFont(titleFont);
 		if (bigCover) {
@@ -10434,16 +10860,15 @@ private:
 			const auto wasId = _id;
 			const auto wasOutside = _outside;
 			const auto wasTitle = _title;
+			const auto wasDocument = _document;
+			const auto wasPerformer = _performer;
+			const auto wasRemote = _remote;
+			const auto wasPosition = _position;
+			const auto wasLength = _length;
+			const auto wasProgress = _progress;
 			const auto state = player->getState(Type::Song);
 			CheckPendingPlays(state);
 			_active = state.id && !Media::Player::IsStoppedOrStopping(state.state);
-			if (_active != _loggedPlayer) {
-				_loggedPlayer = _active;
-				LOG(("TG Check side: player of the app %1 (state %2), account %3"
-					).arg(_active ? u"plays"_q : u"stopped"_q
-					).arg(int(state.state)
-					).arg(_session->userId().bare));
-			}
 			_id = _active ? state.id.contextId() : FullMsgId();
 			_document = _active ? state.id.audio() : nullptr;
 			_playing = _active && Media::Player::ShowPauseIcon(state.state);
@@ -10485,13 +10910,24 @@ private:
 				_spin.stop();
 			}
 			// The remote of another device: what plays there.
-			_remote = _remoteLocked = false;
+			_remote = _remoteLocked = _loading = false;
 			if (Cast::CurrentMode(_session) == Cast::Mode::Remote) {
 				const auto remote = Cast::Remote(_session);
-				if (!remote.valid()) {
+				if (remote.waiting) {
+					_active = _remote = _loading = _pendingNow = true;
+					_remoteTrack = Track();
+					_playing = _outside = false;
+					_id = FullMsgId();
+					_document = nullptr;
+					_position = _length = 0;
+					_progress = 0.;
+					_title = _performer = QString();
+					if (!_spin.animating()) {
+						_spin.start();
+					}
+				} else if (!remote.valid()) {
 					// Nothing plays on the device this one controls.
 					if (_active) {
-						LOG(("TG Check side: a remote with nothing playing, the player is hidden"));
 					}
 					_active = false;
 				} else {
@@ -10523,6 +10959,24 @@ private:
 					_title = _remoteTrack.title;
 					_performer = _remoteTrack.performer;
 				}
+			}
+			if (!_active && wasActive) {
+				_last = LastShown{ wasId, wasDocument, wasTitle, wasPerformer, wasRemote, wasOutside, wasPosition, wasLength, wasProgress };
+			}
+			if (!_active && _last && !isHidden()) {
+				// Stopped, going away: the song stays in it to the end (an
+				// empty player was seen before it was hidden).
+				_id = _last->id;
+				_document = _last->document;
+				_title = _last->title;
+				_performer = _last->performer;
+				_remote = _last->remote;
+				_outside = _last->outside;
+				_position = _last->position;
+				_length = _last->length;
+				_progress = _last->progress;
+			} else {
+				_last = std::nullopt;
 			}
 			if (!_remote || !_playing) {
 				_castTimer.cancel();
@@ -10797,6 +11251,14 @@ private:
 	int _chatsSource = -1;
 	base::Timer _hideTimer;
 	Ui::Animations::Simple _width;
+	Ui::Animations::Simple _appear;
+	float64 _appearTo = 0.;
+	bool _coveredByPage = false;
+	Ui::Animations::Simple _coverFade;
+	QImage _coverNow;
+	QImage _coverWas;
+	// A remote just linked: what plays there is not known yet.
+	bool _loading = false;
 	int _widthFrom = 0;
 	int _widthTo = 0;
 	bool _wasLeft = false;
@@ -10817,6 +11279,18 @@ private:
 	bool _remoteLocked = false;
 	Track _remoteTrack;
 	base::Timer _castTimer;
+	struct LastShown {
+		FullMsgId id;
+		DocumentData *document = nullptr;
+		QString title;
+		QString performer;
+		bool remote = false;
+		bool outside = false;
+		crl::time position = 0;
+		crl::time length = 0;
+		double progress = 0.;
+	};
+	std::optional<LastShown> _last;
 	FullMsgId _id;
 	DocumentData *_document = nullptr;
 	QString _title;
@@ -10946,6 +11420,16 @@ void EnsureMusicSidePanel(not_null<SessionController*> controller) {
 			controller->content().get(),
 			controller);
 	}
+	// The page is made a moment after the start, hidden: its first opening
+	// only shows it.
+	base::call_delayed(2500, controller, [=] {
+		const auto main = controller->widget()->sessionContent();
+		if (main && main->controller() == controller && !FindPage(controller)) {
+			Ui::CreateChild<MusicPage>(
+				controller->content().get(),
+				controller)->hide();
+		}
+	});
 }
 
 void RestoreFocusAfterOverlay(not_null<SessionController*> controller) {
@@ -11169,10 +11653,6 @@ void MusicCastPlay(
 		}
 		tracks.push_back(std::move(*track));
 	}
-	LOG(("TG Check side: cast play on the page of account %1 (cast account %2, windows %3)"
-		).arg(page->sessionUserId()
-		).arg(session->userId().bare
-		).arg(session->windows().size()));
 	page->castPlay(std::move(tracks), index, position, play, beforeIsHistory);
 }
 

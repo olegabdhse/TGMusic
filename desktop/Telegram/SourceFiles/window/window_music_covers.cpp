@@ -12,6 +12,8 @@ TG Check: song covers, see window_music_covers.h.
 #include "settings.h"
 #include "styles/style_basic.h"
 
+#include <QtCore/QPointer>
+#include <QtCore/QTimer>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -568,11 +570,13 @@ void Remember(
 	Store(key, image);
 	state.notOnDisk.remove(key);
 	// On the disk too: the next start shows it at once.
-	const auto path = CachePath(key);
-	if (!QFile::exists(path)) {
-		QDir().mkpath(CacheFolder());
-		image.save(path, "JPG", 90);
-	}
+	// Off the main thread: a new list saved dozens while it was painted.
+	crl::async([=, path = CachePath(key)] {
+		if (!QFile::exists(path)) {
+			QDir().mkpath(CacheFolder());
+			image.save(path, "JPG", 90);
+		}
+	});
 }
 
 QImage GetByName(const QString &performerTag, const QString &titleTag) {
@@ -924,6 +928,88 @@ void Paint(QPainter &p, QRect rect, const QImage &cover, int radius) {
 		p.drawPath(plane);
 	}
 	p.restore();
+}
+
+void PaintSkeleton(
+		QPainter &p,
+		QRect rect,
+		int radius,
+		not_null<QWidget*> widget,
+		std::optional<QColor> color) {
+	if (rect.isEmpty()) {
+		return;
+	}
+	auto hq = PainterHighQualityEnabler(p);
+	const auto base = color.value_or(st::windowBgOver->c);
+	// One light for all the shapes of the widget: it runs over them
+	// together, slowly and evenly.
+	constexpr auto kPeriod = crl::time(1500);
+	const auto place = p.transform().mapRect(rect);
+	const auto wide = std::max(widget->width(), 1);
+	const auto phase = (crl::now() % kPeriod) / double(kPeriod);
+	const auto center = (phase * 1.8 - 0.4) * wide - (place.x() - rect.x());
+	const auto half = wide * 0.28;
+	auto light = (base.lightness() < 128)
+		? QColor(255, 255, 255, 0x1c)
+		: QColor(255, 255, 255, 0x90);
+	auto none = light;
+	none.setAlpha(0);
+	auto gradient = QLinearGradient(center - half, 0, center + half, 0);
+	gradient.setColorAt(0., none);
+	gradient.setColorAt(0.5, light);
+	gradient.setColorAt(1., none);
+	p.save();
+	p.setPen(Qt::NoPen);
+	p.setBrush(base);
+	p.drawRoundedRect(QRectF(rect), radius, radius);
+	p.setBrush(gradient);
+	p.drawRoundedRect(QRectF(rect), radius, radius);
+	p.restore();
+
+	// The next frame: one timer for a widget, only the shapes painted.
+	static auto waiting = base::flat_map<QWidget*, QRegion>();
+	const auto raw = widget.get();
+	const auto i = waiting.find(raw);
+	if (i != end(waiting)) {
+		i->second += place;
+		return;
+	}
+	waiting.emplace(raw, QRegion(place));
+	const auto weak = QPointer<QWidget>(raw);
+	QTimer::singleShot(33, [=] {
+		const auto j = waiting.find(raw);
+		if (j == end(waiting)) {
+			return;
+		}
+		const auto region = j->second;
+		waiting.erase(j);
+		if (weak && weak->isVisible()) {
+			weak->update(region);
+		}
+	});
+}
+
+void PaintLoading(
+		QPainter &p,
+		QRect rect,
+		const QImage &cover,
+		int radius,
+		const QString &key,
+		not_null<QWidget*> widget) {
+	if (cover.isNull() && !key.isEmpty()) {
+		constexpr auto kLookedFor = crl::time(5000);
+		static auto asked = base::flat_map<QString, crl::time>();
+		const auto now = crl::now();
+		if (asked.size() > 600) {
+			asked.clear();
+		}
+		const auto i = asked.emplace(key, now).first;
+		if (now - i->second < kLookedFor) {
+			PaintSkeleton(p, rect, radius, widget);
+			return;
+		}
+	}
+	Paint(p, rect, cover, radius);
 }
 
 } // namespace Window::MusicCovers

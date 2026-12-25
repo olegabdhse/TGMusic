@@ -17,6 +17,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -870,8 +871,12 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         return track.key() + "|" + track.duration + "|" + (known != null ? known : artwork) + "|" + message;
     }
 
-    private static void appendPlaylists(StringBuilder out, ArrayList<MusicHub.Playlist> playlists) {
+    private void appendPlaylists(StringBuilder out, ArrayList<MusicHub.Playlist> playlists) {
         for (MusicHub.Playlist p : playlists) {
+            if (MusicHub.deviceSourceOf(p) != null) { // its picture is the one of its newest song
+                final MusicHub.Track covered = hub.coveredOf(p);
+                if (covered != null) out.append(covered.key()).append('|').append(hub.coverFor(covered)).append('|');
+            }
             out.append(p.title).append('|').append(p.caption).append('|').append(p.cover).append('|').append(p.tracks.size()).append(';');
         }
     }
@@ -955,7 +960,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 final Item a = before.get(oldPosition), b = items.get(newPosition);
                 if (a.type != b.type) return false;
                 if (a.type == TYPE_ROW) return a.track.key().equals(b.track.key());
-                if (a.type == TYPE_HEADER || a.type == TYPE_TEXT) return TextUtils.equals(a.text, b.text);
+                if (a.type == TYPE_HEADER || a.type == TYPE_TEXT || a.type == TYPE_SKELETON) return TextUtils.equals(a.text, b.text);
                 return true;
             }
 
@@ -1016,7 +1021,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
     private void addPlaylists() {
         add(TYPE_HEADER, TgLang.tr("Миксы и плейлисты"));
-        add(TYPE_MIXES, null);
+        if (hub.mixesLoading()) add(TYPE_SKELETON, "mixes");
+        else add(TYPE_MIXES, null);
     }
 
     private void addRows(String title, ArrayList<MusicHub.Track> list) {
@@ -1234,7 +1240,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                     return true;
                 case MotionEvent.ACTION_UP: {
                     final MusicCast cast = MusicCast.getInstance();
-                    if (cast.getRole() == MusicCast.REMOTE) {
+                    if (cast.isElsewhere()) {
                         cast.remoteCommand("seek", (int) (value * cast.getRemoteDuration())); // the song plays on the host
                     } else {
                         final MessageObject playing = MediaController.getInstance().getPlayingMessageObject();
@@ -1292,9 +1298,11 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         private String closedKey;
         private boolean hiding;
         private FrameLayout coverBox;
+        private final LinearLayout textsBox;
         private final PlayPauseDrawable playDrawable;
         private final IconButton previous, next, heart;
         private final MusicCastButton castButton;
+        private final ImageView appIcon; // another app plays: its icon on the cover
         private String shownCover;
         private final SeekLine line;
         private MessageObject shown;
@@ -1317,11 +1325,15 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             cover = new BackupImageView(context);
             smoothCovers(cover);
             coverBox.addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            appIcon = new ImageView(context);
+            appIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            appIcon.setVisibility(GONE);
+            coverBox.addView(appIcon, LayoutHelper.createFrame(20, 20, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 3, 3));
             starting = new org.telegram.ui.Components.CastStartingView(context);
             starting.setRadius(dp(12));
             coverBox.addView(starting, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-            final LinearLayout texts = new LinearLayout(context);
+            final LinearLayout texts = textsBox = new LinearLayout(context);
             texts.setOrientation(VERTICAL);
             top.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 10, 0, 4, 0));
             title = line(context, 15, true);
@@ -1553,7 +1565,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         }
 
         private boolean isRemote() {
-            return MusicCast.getInstance().getRole() == MusicCast.REMOTE;
+            return MusicCast.getInstance().isElsewhere();
         }
 
         // While this device is the remote of another one: the song of the host, its position, and the buttons control it.
@@ -1624,7 +1636,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             line.setStarting(pending ? cast.getPendingStarted() : 0);
             org.telegram.ui.Components.CastStartingView.swapText(artist, pending
                     ? TgLang.tr("Включается на %1", cast.getPeerName())
-                    : (song != null ? song.artist : ""), true);
+                    : (song != null ? song.artist : "") + (cast.isDevice() ? " · " + cast.getDeviceSource() : ""), true);
             if (!key.equals(shownRemote)) {
                 final boolean sameSong = shownRemote != null && song != null && shownRemote.startsWith(song.artist + "|" + song.title + "|");
                 shownRemote = key;
@@ -1638,8 +1650,19 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             }
             duration.setText(AndroidUtilities.formatShortDuration(cast.getRemoteDuration()));
             playDrawable.setPause(cast.isRemotePlaying());
+            next.animate().cancel();
+            next.setTag(null);
             next.setVisibility(VISIBLE);
-            heart.setVisibility(VISIBLE);
+            // another app: it has no heart and no repeat for us
+            heart.setVisibility(cast.isDevice() ? GONE : VISIBLE);
+            repeatButton.setVisibility(cast.isDevice() ? GONE : VISIBLE);
+            final String source = cast.isDevice() ? cast.getDeviceSource() : null;
+            if (!TextUtils.equals(source, (String) appIcon.getTag())) {
+                appIcon.setTag(source);
+                final Drawable icon = org.telegram.messenger.TgDeviceMusic.icon(source);
+                appIcon.setImageDrawable(icon);
+                appIcon.setVisibility(icon != null ? VISIBLE : GONE);
+            }
             heart.setFilled(cast.isRemoteLiked());
             heart.setColor(cast.isRemoteLiked() ? 0xFFE5484D : getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
             previous.setAlpha(1f); // never waits: a new choice replaces the last one
@@ -1664,8 +1687,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             title.setAlpha(1f);
             title.setTranslationY(0);
             heart.setVisibility(VISIBLE);
+            repeatButton.setVisibility(VISIBLE);
+            appIcon.setTag(null);
+            appIcon.setVisibility(GONE);
             previous.setAlpha(1f);
-            next.setAlpha(1f);
             final MediaController controller = MediaController.getInstance();
             final MessageObject playing = controller.getPlayingMessageObject();
             final MusicHub.Track chosen = hub.tapped;
@@ -1689,6 +1714,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             appear();
             final boolean same = shown != null && shown.getDocument() != null && playing.getDocument() != null && shown.getDocument().id == playing.getDocument().id;
             shown = playing;
+            if (!same) flowToNext();
             if (!same) flyTappedCover(coverBox, this);
             // the cover is set again when one is found for the song a moment after it started
             final String known = hub.coverOf(playing);
@@ -1710,7 +1736,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 shownTotalSec = (int) playing.getDuration();
             }
             playDrawable.setPause(!controller.isMessagePaused());
-            next.setVisibility(controller.hasNextMusic() ? VISIBLE : INVISIBLE); // hidden while nothing comes after the song
+            fade(next, controller.hasNextMusic()); // hidden while nothing comes after the song
             final boolean favorite = hub.isFavorite(playing);
             heart.setFilled(favorite);
             heart.setColor(favorite ? 0xFFE5484D : getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
@@ -1718,6 +1744,35 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         }
 
         private MusicHub.Track shownChosen;
+
+        // Another song: its cover and names flow over the ones before, no sharp swap.
+        private void flowToNext() {
+            if (hiding || getVisibility() != VISIBLE || getAlpha() < 1f || !animationsOn()) return;
+            melt(coverBox, 360);
+            melt(textsBox, 300);
+        }
+
+        private void fade(View view, boolean show) {
+            if ((view.getVisibility() == VISIBLE) == show && view.getTag() == null) return;
+            if (view.getTag() != null && view.getTag().equals(show)) return;
+            view.animate().cancel();
+            if (!animationsOn()) {
+                view.setTag(null);
+                view.setAlpha(1f);
+                view.setVisibility(show ? VISIBLE : INVISIBLE);
+                return;
+            }
+            view.setTag(show);
+            if (show && view.getVisibility() != VISIBLE) {
+                view.setAlpha(0f);
+                view.setVisibility(VISIBLE);
+            }
+            view.animate().alpha(show ? 1f : 0f).setDuration(180).withEndAction(() -> {
+                view.setTag(null);
+                view.setAlpha(1f);
+                view.setVisibility(show ? VISIBLE : INVISIBLE);
+            }).start();
+        }
 
         // The song just chosen, before its file is found: shown at once with the loading mark, the one before goes.
         private void showChosen(MusicHub.Track chosen) {
@@ -1729,6 +1784,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             shownChosen = chosen;
             shown = null; // the song, once it starts, is put in as a new one
             shownCover = null;
+            flowToNext();
             if (first) flyTappedCover(coverBox, this);
             cover.setImageDrawable(null);
             setCover(cover, chosen);
@@ -1776,6 +1832,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     // ===================================================================== Tiles
 
     private class Tile extends FrameLayout {
+        private ImageView appIcon; // the playlist of another app: its small icon on the picture
         private final View shade;
         private final TextView title, subtitle, onAir;
         private final BackupImageView cover;
@@ -1864,14 +1921,40 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
         void updateOnAir() {
             final int visibility = track != null && hub.isPlaying(track) ? VISIBLE : GONE;
-            if (onAir.getVisibility() != visibility) onAir.setVisibility(visibility);
+            if (onAir.getVisibility() == visibility) return;
+            onAir.animate().cancel();
+            onAir.setVisibility(visibility);
+            onAir.setAlpha(visibility == VISIBLE && animationsOn() ? 0f : 1f);
+            if (visibility == VISIBLE && animationsOn()) onAir.animate().alpha(1f).setDuration(220).start();
+        }
+
+        private void setAppIcon(String source) {
+            final Drawable icon = org.telegram.messenger.TgDeviceMusic.icon(source);
+            if (icon == null) {
+                if (appIcon != null) appIcon.setVisibility(GONE);
+                return;
+            }
+            if (appIcon == null) {
+                appIcon = new ImageView(getContext());
+                appIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                addView(appIcon, LayoutHelper.createFrame(28, 28, Gravity.TOP | Gravity.RIGHT, 0, 7, 7, 0));
+            }
+            appIcon.setVisibility(VISIBLE);
+            if (!source.equals(appIcon.getTag())) {
+                appIcon.setTag(source);
+                appIcon.setImageDrawable(icon);
+            }
         }
 
         void bind(MusicHub.Playlist playlist) {
             track = null;
             setOnClickListener(v -> openPlaylist(playlist));
             onAir.setVisibility(GONE);
-            final String key = playlist.title + "|" + playlist.caption + "|" + playlist.cover + "|" + playlist.dialogId + "|" + playlist.tracks.size();
+            final String source = MusicHub.deviceSourceOf(playlist);
+            final MusicHub.Track covered = source != null ? hub.coveredOf(playlist) : null;
+            final String key = playlist.title + "|" + playlist.caption + "|" + playlist.cover + "|" + playlist.dialogId + "|" + playlist.tracks.size()
+                + (covered != null ? "|" + covered.key() + "|" + hub.coverFor(covered) : "");
+            setAppIcon(source);
             if (key.equals(bound)) return;
             bound = key;
             coverShown = null;
@@ -1890,6 +1973,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 }
             } else if (!TextUtils.isEmpty(playlist.cover)) {
                 cover.setImage(ImageLocation.getForPath(playlist.cover), null, null, null, null, 0, 1, playlist);
+            } else if (covered != null) {
+                setCover(cover, covered);
             } else {
                 MusicHub.Track first = null;
                 for (MusicHub.Track t : playlist.tracks) {
@@ -2095,13 +2180,25 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
     /** While "For you" is being gathered: the shape of the shelf, softly pulsing. */
     private class Skeleton extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean mixes; // the line of mixes instead of the grid of songs
 
         Skeleton(Context context) {
             super(context);
         }
 
+        void bind(boolean mixes) {
+            if (this.mixes == mixes) return;
+            this.mixes = mixes;
+            requestLayout();
+            invalidate();
+        }
+
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (mixes) {
+                setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(112 + 10));
+                return;
+            }
             final int cell = (MeasureSpec.getSize(widthMeasureSpec) - dp(SIDE) * 2 - dp(GAP) * 2) * 10 / 31;
             setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), cell * 2 + dp(GAP) + dp(10));
         }
@@ -2111,6 +2208,13 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             final float wave = (float) (0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 400.0));
             paint.setColor(ColorUtils.setAlphaComponent(getThemedColor(Theme.key_windowBackgroundWhiteGrayText), (int) (25 + 25 * wave)));
             final int gap = dp(GAP), side = dp(SIDE), radius = dp(14);
+            if (mixes) {
+                for (int left = side; left < getWidth(); left += dp(150) + gap) {
+                    canvas.drawRoundRect(left, 0, left + dp(150), dp(112), radius, radius, paint);
+                }
+                postInvalidateDelayed(50);
+                return;
+            }
             final int cell = (getWidth() - side * 2 - gap * 2) * 10 / 31;
             final int big = cell * 2 + gap;
             int x = side;
@@ -2229,6 +2333,10 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             title.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText));
             subtitle.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
             title.setText(item.text);
+            final Drawable app = org.telegram.messenger.TgDeviceMusic.icon(MusicHub.deviceSourceOf(item.playlist));
+            if (app != null) app.setBounds(0, 0, dp(20), dp(20));
+            title.setCompoundDrawables(app, null, null, null);
+            title.setCompoundDrawablePadding(dp(6));
             subtitle.setText(item.subtitle);
             subtitle.setVisibility(TextUtils.isEmpty(item.subtitle) ? GONE : VISIBLE);
             final GradientDrawable pill = new GradientDrawable();
@@ -2352,6 +2460,9 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 }
                 case TYPE_MIXES:
                     ((MixShelf) holder.itemView).bind(hub.playlists);
+                    break;
+                case TYPE_SKELETON:
+                    ((Skeleton) holder.itemView).bind(item.text != null);
                     break;
                 case TYPE_CHATS:
                     ((MixShelf) holder.itemView).bind(hub.chatMixes);

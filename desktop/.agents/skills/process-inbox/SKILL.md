@@ -59,7 +59,22 @@ Read these before planning:
 
 - source checkout `AGENTS.md`;
 - `ai_main/AGENTS.md`;
+- [keep it simple](../../shared/keep-it-simple.md), the owner's rule for
+  every requirement this planning writes;
 - the transaction's `inbox.md` and every file it references.
+
+**DON'T OVERENGINEER THE TASK.**
+- A task asks for what the request needs and no more: no extra features,
+  options or criteria, and no mechanism the plan should choose.
+- It describes the normal-path behavior and names the never-happen outcomes
+  the change can reach.
+- Rare cases (interruptions, concurrent requests, failures, unusual input)
+  only need to recover by the next use or restart. A task says no more than
+  that about them.
+- When a guide or another client's code handles something elaborately, route
+  its behavior, not its machinery.
+- Point the task at the closest shipped feature of this client as the level
+  to match.
 
 For each request, start with explicit task/project lineage and relevant task
 metadata from `<inbox_worktree>`. Use project names/titles and targeted search
@@ -130,6 +145,18 @@ evidence in the receipt; "cross-cutting", "cleanup", or "broader than the
 source task" is not enough. For a request without a source task, choose the
 project of the area it touches: an existing project whose code, plan, prior
 tasks or slug cover that area, otherwise a new one.
+
+The API layer a request needs decides its project before area or continuity
+does. When a request needs scheme that the `api.tl` on `private/alpha` lacks,
+because it names a newer layer or uses a constructor or method only a newer
+layer has, route it to the `layer<N>` project of that layer. Its tasks run on
+`private/layer<N>`, which carries the owner's commits "Update API scheme to
+layer N." and "Fix build after API scheme update to layer N." on top of
+`private/alpha`. Create the project when it is missing, with a `project.md`
+like the other `layer<N>` projects', and never ask the owner to choose: a
+branch cut from `private/alpha` cannot build such a task. Keep the request in
+an existing feature project only when that project's `private/<slug>` branch
+already has the layer. Name the feature area in the receipt.
 
 A release batch of unrelated regressions goes to the projects of the areas each
 fix touches, not to one catch-all such as `fixes` or `misc`. Group requests
@@ -278,8 +305,17 @@ python3 .agents/skills/process-inbox/scripts/video.py sheet "$V" --frames 118-14
   holds, compare the `probe` output and the frames with the committed ones,
   and record in the receipt whether it replaces the reference, and why.
 
-Keep acceptance criteria to what actually proves the requested behavior. Never
-write a test-data integrity criterion: the live `TelegramForcePortable` folder
+Keep acceptance criteria to what actually proves the requested behavior.
+Write a bug fix's acceptance as the requested behavior, failing on the base and
+passing with the fix, plus at most a control. Give the shared machinery the fix
+passes through only "no regression against the base". Write no absolute
+robustness criterion over code the request does not set out to change:
+"missing or deleted targets without crashes or stale pointers", "no effect
+on another message". Such a criterion makes every existing defect of that
+code this task's acceptance, and its review never ends. When a request
+written by an agent (a code-health survey, an investigation or a follow-up)
+carries one, rewrite it here and record the change under "Wording changes".
+An owner's words stay as written. Never write a test-data integrity criterion: the live `TelegramForcePortable` folder
 is a disposable copy, so a task must not ask a performer to hash, back up,
 compare, or restore the account, to verify any setting or folder is unchanged,
 or to leave the account as it was found. A run may leave templates, theme,

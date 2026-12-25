@@ -39,7 +39,8 @@ given to the system installer.
 public class TgUpdater {
 
     private static final String LATEST = "https://api.github.com/repos/olegabdhse/TGMusic/releases/latest";
-    private static final String APK = "TGMusic.apk", SHA = "TGMusic.apk.sha256";
+    // a phone (or an install) of 32 bits has a build of its own: the usual one is of 64 bits and is not installed there
+    private static final String APK = android.os.Process.is64Bit() ? "TGMusic.apk" : "TGMusic-armv7.apk", SHA = APK + ".sha256";
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000, ASK_AGAIN_MS = 24L * 60 * 60 * 1000;
 
     private static boolean checking, downloading;

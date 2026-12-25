@@ -14,6 +14,8 @@ import android.widget.Toast;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.TgBackground;
+import org.telegram.messenger.TgDeviceMusic;
 import org.telegram.messenger.TgGhost;
 import org.telegram.messenger.TgLang;
 import org.telegram.messenger.TgVault;
@@ -25,6 +27,7 @@ import org.telegram.ui.Cells.CheckBoxCell;
 import org.telegram.ui.Cells.HeaderCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
+import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.LayoutHelper;
 
 /*
@@ -102,6 +105,64 @@ public class TgCheckSheet {
         });
         list.addView(vault);
         list.addView(info(context, resources, TgLang.tr("Сообщения, удалённые собеседником, остаются в чате полупрозрачными с пометкой «удалено». Прежний текст изменённых сообщений — в меню сообщения, «История изменений».")));
+
+        final HeaderCell backHeader = new HeaderCell(context, resources);
+        backHeader.setText(TgLang.tr("Работа в фоне"));
+        list.addView(backHeader);
+        final TextCheckCell back = check(context, resources, TgLang.tr("Оставаться на связи"), TgBackground.enabled(), true);
+        back.setOnClickListener(v -> {
+            final boolean value = !back.isChecked();
+            back.setChecked(value);
+            TgBackground.setEnabled(value);
+        });
+        list.addView(back);
+        if (TgBackground.batteryLimited()) {
+            final TextSettingsCell battery = new TextSettingsCell(context, resources);
+            battery.setBackground(Theme.getSelectorDrawable(false));
+            battery.setText(TgLang.tr("Не ограничивать батарею"), TgBackground.hasAutostart());
+            battery.setOnClickListener(v -> TgBackground.askBattery(fragment.getParentActivity()));
+            list.addView(battery);
+        }
+        if (TgBackground.hasAutostart()) {
+            final TextSettingsCell autostart = new TextSettingsCell(context, resources);
+            autostart.setBackground(Theme.getSelectorDrawable(false));
+            autostart.setText(TgLang.tr("Разрешить автозапуск"), false);
+            autostart.setOnClickListener(v -> TgBackground.openAutostart(fragment.getParentActivity()));
+            list.addView(autostart);
+        }
+        list.addView(info(context, resources, TgLang.tr("Удалённое сообщение сохранится, только если успело прийти на телефон. Поэтому TGMusic остаётся на связи и показывает тихое уведомление. Если телефон закрывает приложение сам, разрешите автозапуск и снимите ограничение батареи.")));
+
+        final HeaderCell musicHeader = new HeaderCell(context, resources);
+        musicHeader.setText(TgLang.tr("Музыка с телефона"));
+        list.addView(musicHeader);
+        final TextCheckCell device = check(context, resources, TgLang.tr("Сохранять песни из других приложений"), TgDeviceMusic.enabled(), false);
+        device.setOnClickListener(v -> {
+            if (device.isChecked()) {
+                TgDeviceMusic.setEnabled(false);
+                device.setChecked(false);
+                return;
+            }
+            TgDeviceMusic.setEnabled(true);
+            if (TgDeviceMusic.allowed()) {
+                device.setChecked(true);
+                return;
+            }
+            fragment.showDialog(new AlertDialog.Builder(context, resources)
+                .setTitle(TgLang.tr("Музыка с телефона"))
+                .setMessage(TgLang.tr("Android показывает, что играет в других приложениях, только с доступом к уведомлениям. Откроются настройки: включите доступ для TGMusic. Сами уведомления не читаются, данные остаются на телефоне.")
+                    + (android.os.Build.VERSION.SDK_INT >= 33 ? "\n\n" + TgLang.tr("Если переключатель серый: настройки телефона → Приложения → TGMusic → ⋮ → «Разрешить ограниченные настройки».") : ""))
+                .setPositiveButton(TgLang.tr("Включить"), (d, w) -> {
+                    try {
+                        fragment.getParentActivity().startActivity(TgDeviceMusic.accessIntent());
+                    } catch (Exception e) {
+                        org.telegram.messenger.FileLog.e(e);
+                        fragment.getParentActivity().startActivity(new android.content.Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null).create());
+        });
+        list.addView(device);
+        list.addView(info(context, resources, TgLang.tr("Песня, которую вы слушали полминуты в Spotify, Яндекс Музыке, YouTube и других приложениях, попадёт в плейлист этого приложения на странице музыки.")));
 
         // the paid VPN and proxy: the state, a tap opens the payment
         final String access = org.telegram.messenger.TgVpnAccess.statusText();

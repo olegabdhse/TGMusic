@@ -111,8 +111,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     private final SharedPreferences prefs;
     private final ArrayList<Listener> listeners = new ArrayList<>();
     public final ArrayList<Track> history = new ArrayList<>();
-    // The "you listened" shelf: history moves a song to the top on every play, which would shift all the tiles.
-    // Here a new song is added in front, one that is already on the shelf stays where it is; the order refreshes on the next start.
+    // The "you listened" shelf: the song that plays goes first; while the shelf itself plays, its songs stay where they are.
     public final ArrayList<Track> heard = new ArrayList<>();
 
     public final ArrayList<Track> forYou = new ArrayList<>();
@@ -150,8 +149,32 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         if (track == null) return null;
         if (lasting(track.coverBig)) return track.coverBig;
         final String known = knownCover(track.key());
-        if (known == null) askCover(track); // shown without a cover: it is looked for on Deezer once
-        return known != null ? known : track.coverBig;
+        if (known != null) return known;
+        askCover(track); // shown without a cover: it is looked for on Deezer once
+        final String picture = MusicPictures.find(track.key());
+        if (picture != null) return picture; // what the player showed for it
+        if (track.message != null) MusicPictures.keepOf(track.key(), track.message, this::pictureKept);
+        return track.coverBig;
+    }
+
+    /** The picture inside the file that plays: kept for the lists, which know the song by its name only. */
+    void keepPicture(MessageObject message, android.graphics.Bitmap bitmap) {
+        if (bitmap == null || !isSongMessage(message)) return;
+        final String key = fromMessage(message).key();
+        if (MusicPictures.find(key) != null) return; // telling about it again would draw everything in a circle
+        MusicPictures.keep(key, bitmap, this::pictureKept);
+    }
+
+    private boolean pictureTold;
+
+    /** A picture of a song was kept: the lists are drawn with it, once for several of them. */
+    void pictureKept() {
+        if (pictureTold) return;
+        pictureTold = true;
+        AndroidUtilities.runOnUIThread(() -> {
+            pictureTold = false;
+            changed();
+        }, 300);
     }
 
     // A cover that stays: Deezer's and iTunes' pictures. A music bot's thumbnail is a temporary link and Telegram's
@@ -424,6 +447,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     // desktop app does: "Favourites" and "You listened" show no Telegram plane where the song has a real cover.
     private final ExecutorService coverSearch = Executors.newSingleThreadExecutor();
     private final HashSet<String> coverAsked = new HashSet<>();
+    private final HashMap<String, Long> coverRetry = new HashMap<>(); // no answer came: when to ask again; guarded by coverAsked
 
     private static boolean hasOwnPicture(TLRPC.Document document) {
         if (document.thumbs == null) return false;
@@ -461,7 +485,11 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             final TLRPC.Document document = t.message != null ? t.message.getDocument() : null;
             if (document != null && (covers.get(document.id) != null || hasOwnPicture(document))) return; // its own picture is shown
             synchronized (coverAsked) {
-                if (!coverAsked.add(key)) return;
+                if (!coverAsked.add(key)) {
+                    final Long again = coverRetry.get(key);
+                    if (again == null || android.os.SystemClock.elapsedRealtime() < again) return;
+                    coverRetry.remove(key);
+                }
                 if (coverMissed(key)) return; // looked for not long ago and nothing matched
                 coverPending.add(key);
             }
@@ -480,8 +508,11 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                         coverResolved(key);
                         changed();
                     });
-                } catch (Throwable e) {
+                } catch (Throwable e) { // not answered: it does not mean that nobody knows the song
                     FileLog.e(e);
+                    synchronized (coverAsked) {
+                        coverRetry.put(key, android.os.SystemClock.elapsedRealtime() + 5 * 60_000);
+                    }
                     AndroidUtilities.runOnUIThread(() -> coverResolved(key));
                 }
             });
@@ -514,6 +545,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             candidate.artist = o.optString("artistName");
             if (coverMatches(candidate, t)) return big(o.optString("artworkUrl100"));
         }
+        if (found == null || found.has("error")) throw new java.io.IOException("Deezer does not answer"); // no network, or too many requests
         if (artistName.length() < 2) return null;
         final JSONObject artists = deezer("/search/artist?limit=1&q=" + URLEncoder.encode(artistName, "UTF-8"));
         final JSONArray artistData = artists != null ? artists.optJSONArray("data") : null;
@@ -618,6 +650,9 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     // Once: the covers found by the old search (iTunes pictures could be of another song) are dropped from the memory,
     // the history and "For you"; the shown songs look for them again with the strict match.
     private void healCovers() {
+        if (!prefs.getBoolean("coverMissHealed", false)) { // songs written down as unknown while there was no network
+            prefs.edit().putBoolean("coverMissHealed", true).remove("coverMiss").apply();
+        }
         if (prefs.getInt("coverCheck", 0) >= 2) return;
         synchronized (coverByKey) {
             final Iterator<Map.Entry<String, String>> it = coverByKey.entrySet().iterator();
@@ -1389,6 +1424,9 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         changed();
     }
 
+    private static final int HEARD_SHOWN = 30;
+    private boolean queueOfHeard; // the queue was started from the shelf "you listened"
+
     private void record(Track track) {
         if (!isSong(track)) return;
         Track entry = null;
@@ -1406,7 +1444,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         } else {
             history.remove(entry);
         }
-        entry.message = track.message;
+        if (track.message != null) entry.message = track.message; // heard in another app: the file known before stays
+        else if (lasting(track.coverBig)) entry.coverBig = track.coverBig;
         // the cover has to survive a restart, when the file is known only by its name
         final String known = coverOf(track.message);
         final String artwork = known != null ? known : track.message != null ? track.message.getArtworkUrl(false) : null;
@@ -1416,7 +1455,14 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         entry.lastPlayed = System.currentTimeMillis();
         history.add(0, entry);
         while (history.size() > HISTORY_MAX) history.remove(history.size() - 1);
-        if (!heard.contains(entry)) heard.add(0, entry);
+        // The song that plays now goes first on the shelf, also one heard long ago (it stayed far behind the thirty shown
+        // and looked as if it was not kept). Only while the shelf itself plays its songs stay in their places.
+        final int place = heard.indexOf(entry);
+        if (place < 0 || !queueOfHeard || place >= HEARD_SHOWN) {
+            if (place >= 0) heard.remove(place);
+            heard.add(0, entry);
+        }
+        while (heard.size() > HISTORY_MAX) heard.remove(heard.size() - 1);
         writeHistory();
         // as on the computer: new songs heard, "For you" follows them at once (its tiles are replaced quietly)
         AndroidUtilities.runOnUIThread(this::buildForYou);
@@ -2187,7 +2233,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     private void buildForYou() {
         if (forYouHeld) return; // the remote's list is shown; ours is gathered again when the link ends
         if (history.isEmpty()) {
-            forYouLoading = false;
+            buildStarter();
             return;
         }
         final ArrayList<String> artists = new ArrayList<>();
@@ -2236,6 +2282,104 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         });
     }
 
+    private static final String STARTER = "starter";
+    private boolean starterAsked;
+
+    // Nothing listened yet: the songs popular now, so the first entry has what to play. The own picks replace them with the
+    // first song listened (another key).
+    private void buildStarter() {
+        if (starterAsked || STARTER.equals(forYouSeeds) && !forYou.isEmpty()) return;
+        starterAsked = true;
+        forYouSeeds = STARTER;
+        forYouLoading = forYou.isEmpty();
+        changed();
+        network.execute(() -> {
+            final ArrayList<Track> chart = deezerChart(0);
+            AndroidUtilities.runOnUIThread(() -> {
+                starterAsked = false;
+                if (!STARTER.equals(forYouSeeds)) return;
+                final ArrayList<Track> unique = new ArrayList<>();
+                addDistinct(unique, chart, FOR_YOU_TRIES);
+                if (unique.isEmpty()) {
+                    forYouLoading = false;
+                    forYouSeeds = null; // no answer: next time again
+                    changed();
+                    return;
+                }
+                nextForYou(unique, 0, new ArrayList<>(), STARTER, forYou.isEmpty());
+            });
+        });
+    }
+
+    // The songs popular now in a genre of Deezer (0: all of them).
+    private ArrayList<Track> deezerChart(int genre) {
+        final JSONObject chart = deezer("/chart/" + genre + "/tracks?limit=30");
+        final ArrayList<Track> tracks = deezerTracks(chart == null ? null : chart.optJSONArray("data"));
+        rememberCovers(tracks);
+        return tracks;
+    }
+
+    /** No mixes yet, they are being gathered: the page shows their shapes. */
+    public boolean mixesLoading() {
+        if (!mixesBuilding) return false;
+        for (Playlist p : playlists) {
+            if (!KIND_IMPORTED.equals(p.kind)) return false;
+        }
+        return true;
+    }
+
+    // Before the first song: mixes of the genres' popular songs instead of an empty shelf.
+    private void loadStarterMixes() {
+        final Calendar now = Calendar.getInstance();
+        final String key = STARTER + (now.get(Calendar.YEAR) * 1000L + now.get(Calendar.DAY_OF_YEAR));
+        if (mixesBuilding || key.equals(prefs.getString("mixesKey", null))) return;
+        mixesBuilding = true;
+        changed();
+        final int[] genres = {132, 116, 152, 113, 106};
+        final String[] titles = {TgLang.tr("Поп"), TgLang.tr("Хип-хоп"), TgLang.tr("Рок"), TgLang.tr("Танцевальная"), TgLang.tr("Электронная")};
+        network.execute(() -> {
+            final ArrayList<Playlist> built = new ArrayList<>();
+            final HashSet<String> covers = new HashSet<>();
+            for (int i = 0; i < genres.length; i++) {
+                final ArrayList<Track> tracks = deezerChart(genres[i]);
+                if (tracks.size() < MIX_MIN) continue;
+                // the charts share songs: each cover is another one
+                for (int k = 0; k < tracks.size(); k++) {
+                    if (!covers.contains(tracks.get(k).key())) {
+                        tracks.add(0, tracks.remove(k));
+                        break;
+                    }
+                }
+                covers.add(tracks.get(0).key());
+                final Playlist mix = new Playlist();
+                mix.title = titles[i];
+                mix.kind = "mix";
+                mix.tracks.addAll(tracks.subList(0, Math.min(MIX_SIZE, tracks.size())));
+                mix.caption = mainArtist(tracks.get(0).artist) + ", " + mainArtist(tracks.get(1).artist);
+                built.add(mix);
+            }
+            AndroidUtilities.runOnUIThread(() -> preloadPlaylists(built, () -> publishMixes(built, key, 0)));
+        });
+    }
+
+    private void publishMixes(ArrayList<Playlist> built, String key, int heard) {
+        mixesBuilding = false;
+        if (built.isEmpty()) { // no answer: next time again
+            changed();
+            return;
+        }
+        final ArrayList<Playlist> imported = new ArrayList<>();
+        for (Playlist p : playlists) {
+            if (KIND_IMPORTED.equals(p.kind)) imported.add(p);
+        }
+        playlists.clear();
+        playlists.addAll(built);
+        playlists.addAll(imported);
+        writePlaylists();
+        prefs.edit().putString("mixesKey", key).putInt("mixesHistory", heard).apply();
+        changed();
+    }
+
     private void nextForYou(ArrayList<Track> candidates, int index, ArrayList<Track> found, String key, boolean progressive) {
         if (!key.equals(forYouSeeds)) return;
         if (found.size() >= FOR_YOU_SIZE || index >= candidates.size()) {
@@ -2278,6 +2422,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     // New mixes for each part of the day. Those built from a very short history are rebuilt while it grows.
     private void loadMixes() {
         final ArrayList<String> artists = topArtists(9);
+        if (artists.isEmpty()) loadStarterMixes();
         if (mixesBuilding || artists.isEmpty()) return;
         final Calendar now = Calendar.getInstance();
         final int hour = now.get(Calendar.HOUR_OF_DAY);
@@ -2297,20 +2442,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             for (int i = 0; i * 3 < artists.size() && i < 3; i++) {
                 addMix(built, TgLang.tr("Микс %1", built.size()), "mix", null, artists.subList(i * 3, Math.min(i * 3 + 3, artists.size())), known, used, new Random(seed + i));
             }
-            AndroidUtilities.runOnUIThread(() -> preloadPlaylists(built, () -> {
-                mixesBuilding = false;
-                if (built.isEmpty()) return; // no answer: next time again
-                final ArrayList<Playlist> imported = new ArrayList<>();
-                for (Playlist p : playlists) {
-                    if (KIND_IMPORTED.equals(p.kind)) imported.add(p);
-                }
-                playlists.clear();
-                playlists.addAll(built);
-                playlists.addAll(imported);
-                writePlaylists();
-                prefs.edit().putString("mixesKey", key).putInt("mixesHistory", heard).apply();
-                changed();
-            }));
+            AndroidUtilities.runOnUIThread(() -> preloadPlaylists(built, () -> publishMixes(built, key, heard)));
         });
     }
 
@@ -2415,6 +2547,54 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 done.run(added, last, null);
             });
         });
+    }
+
+    private static final String DEVICE_LINK = "device:";
+
+    /** The app whose songs the playlist keeps ("Spotify"...), null for the other playlists. */
+    public static String deviceSourceOf(Playlist playlist) {
+        return playlist != null && playlist.link != null && playlist.link.startsWith(DEVICE_LINK) ? playlist.link.substring(DEVICE_LINK.length()) : null;
+    }
+
+    /** The first of its newest songs with a cover: the picture of the playlist of an app. */
+    public Track coveredOf(Playlist playlist) {
+        for (int i = 0; i < Math.min(6, playlist.tracks.size()); i++) {
+            if (!TextUtils.isEmpty(coverFor(playlist.tracks.get(i)))) return playlist.tracks.get(i);
+        }
+        return playlist.tracks.isEmpty() ? null : playlist.tracks.get(0);
+    }
+    private static final int DEVICE_MAX = 500;
+
+    /** A song another app played on the phone (TgDeviceMusic): first in the playlist of that app, once. */
+    public void addDeviceSong(String source, Track track) {
+        if (!isSong(track)) return;
+        Playlist playlist = null;
+        for (Playlist p : playlists) {
+            if ((DEVICE_LINK + source).equals(p.link)) {
+                playlist = p;
+                break;
+            }
+        }
+        if (playlist == null) {
+            playlist = new Playlist();
+            playlist.title = source;
+            playlist.caption = TgLang.tr("Играло на телефоне");
+            playlist.kind = KIND_IMPORTED;
+            playlist.link = DEVICE_LINK + source;
+            playlists.add(playlist);
+        }
+        final String key = track.key();
+        for (int i = playlist.tracks.size() - 1; i >= 0; i--) {
+            final Track known = playlist.tracks.get(i);
+            if (!known.key().equals(key)) continue;
+            if (track.coverBig == null) track.coverBig = known.coverBig;
+            playlist.tracks.remove(i);
+        }
+        playlist.tracks.add(0, track);
+        while (playlist.tracks.size() > DEVICE_MAX) playlist.tracks.remove(playlist.tracks.size() - 1);
+        writePlaylists();
+        askCover(track);
+        recordPlayedElsewhere(track); // "You listened" too, and "For you" follows it
     }
 
     public void removePlaylist(Playlist playlist) {
@@ -2550,6 +2730,23 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         return t;
     }
 
+    private static ArrayList<Track> deezerTracks(JSONArray data) {
+        final ArrayList<Track> tracks = new ArrayList<>();
+        for (int i = 0; data != null && i < data.length(); i++) {
+            final JSONObject o = data.optJSONObject(i);
+            if (o == null) continue;
+            final Track t = new Track();
+            t.title = o.optString("title");
+            final JSONObject who = o.optJSONObject("artist");
+            t.artist = who != null ? who.optString("name") : "";
+            t.duration = o.optInt("duration");
+            final JSONObject album = o.optJSONObject("album");
+            t.coverBig = album != null && album.has("cover_big") ? album.optString("cover_big") : null;
+            if (t.title.length() > 0) tracks.add(t);
+        }
+        return tracks;
+    }
+
     // Each list gets its own copies: a song found for one shelf is not changed under another.
     private ArrayList<Track> deezerRadio(String artist, int limit) {
         final String key = normalize(artist) + "#" + limit;
@@ -2565,19 +2762,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         final long id = deezerArtist(artist);
         if (id == 0) return tracks;
         final JSONObject radio = deezer("/artist/" + id + "/radio?limit=" + limit);
-        final JSONArray data = radio == null ? null : radio.optJSONArray("data");
-        for (int i = 0; data != null && i < data.length(); i++) {
-            final JSONObject o = data.optJSONObject(i);
-            if (o == null) continue;
-            final Track t = new Track();
-            t.title = o.optString("title");
-            final JSONObject who = o.optJSONObject("artist");
-            t.artist = who != null ? who.optString("name") : "";
-            t.duration = o.optInt("duration");
-            final JSONObject album = o.optJSONObject("album");
-            t.coverBig = album != null && album.has("cover_big") ? album.optString("cover_big") : null;
-            if (t.title.length() > 0) tracks.add(t);
-        }
+        tracks.addAll(deezerTracks(radio == null ? null : radio.optJSONArray("data")));
         if (radio != null) {
             rememberCovers(tracks);
             synchronized (radios) {
@@ -2866,6 +3051,9 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     private void startQueue(ArrayList<Track> list, Track track, int seconds, boolean playing, boolean keepHistory, boolean beforeIsHistory) {
         final MediaController controller = MediaController.getInstance();
         final int version = ++playVersion;
+        queueOfHeard = list == heard;
+        if (queueOfHeard) list = new ArrayList<>(heard); // the shelf changes while the queue is made
+        final ArrayList<Track> chosen = list;
         final String shownCover = coverFor(track); // the picture its row showed
         final MessageObject interrupted = controller.getPlayingMessageObject();
         // v2.0: one queue for "back" and "forward" (the same in the app of the computer): what really played before (the
@@ -2886,7 +3074,14 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         // the chosen song is in the player at once (its name, its cover, the loading mark) while its file is found
         tapped = track;
         changed();
+        final long tappedAt = SystemClock.elapsedRealtime();
+        final boolean named = track.message == null;
+        final ArrayList<android.media.session.MediaController> stopped = playing ? TgDeviceMusic.pauseOthers() : new ArrayList<>();
+        final boolean ownStopped = named && interrupted != null && playing && !controller.isMessagePaused();
+        if (ownStopped) controller.pauseMessage(interrupted); // its file is looked for: silence, not the song before
         resolve(track, true, () -> {
+            if (named) MusicJournal.add("tapped " + track.artist + " - " + track.title + ": " + (track.message != null ? "found" : "not found")
+                + " in " + (SystemClock.elapsedRealtime() - tappedAt) + "ms");
             if (tapped == track) {
                 tapped = null;
                 if (track.message == null || version != playVersion) changed();
@@ -2896,6 +3091,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             if (track.message == null) {
                 Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr("Эта песня не нашлась в Telegram"), Toast.LENGTH_SHORT).show();
                 dropFromForYou(track);
+                TgDeviceMusic.resumeOthers(stopped);
+                if (ownStopped && controller.getPlayingMessageObject() == interrupted && controller.isMessagePaused()) controller.playMessage(interrupted);
                 return;
             }
             final double length = track.message.getDuration();
@@ -2924,7 +3121,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             final ArrayList<MessageObject> above = new ArrayList<>();
             final ArrayList<Track> missing = new ArrayList<>();
             boolean afterCurrent = false;
-            for (Track t : list) {
+            for (Track t : chosen) {
                 if (t == track) {
                     afterCurrent = true;
                     ordered.add(t.message);

@@ -1,4 +1,5 @@
 {
+  "Новости": "Berita",
   "%1 хочет подключиться": "%1 ingin terhubung",
   "Управлять музыкой этого устройства с %1?": "Kendalikan musik perangkat ini dari %1?",
   "Разрешить": "Izinkan",
@@ -295,6 +296,7 @@
   "Черновик сохранён": "Draf disimpan",
   "Не удалось прикрепить файл": "Gagal melampirkan berkas",
   "Черновик отправлен": "Draf terkirim",
+  "Видео ещё готовится, подождите немного": "Video masih disiapkan, tunggu sebentar",
   "Стоп": "Berhenti",
   "Голосовое": "Suara",
   "Микрофон недоступен": "Mikrofon tidak tersedia",
@@ -373,5 +375,11 @@
   "Эти песни уже есть в плейлисте": "Lagu ini sudah ada di playlist",
   "Добавлено: %1": "Ditambahkan: %1",
   "Добавлено песен: %1": "Lagu ditambahkan: %1",
-  "Продлить ту подписку": "Perpanjang langganan itu"
+  "Продлить ту подписку": "Perpanjang langganan itu",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dance",
+  "Электронная": "Elektronik",
+  "В ваших чатах пока нет музыки": "Belum ada musik di obrolan Anda"
 }

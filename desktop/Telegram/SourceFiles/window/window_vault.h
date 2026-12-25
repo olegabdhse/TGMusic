@@ -10,13 +10,18 @@ encrypted for this Windows user (DPAPI), as the cache of the TG Check app.
 
 #include "base/object_ptr.h"
 
+class History;
 class HistoryItem;
 class PeerData;
-class Painter;
+class QPainter;
 
 namespace HistoryView {
 class Element;
 } // namespace HistoryView
+
+namespace Main {
+class Session;
+} // namespace Main
 
 namespace Ui {
 struct ChatPaintContext;
@@ -34,6 +39,8 @@ struct Deleted {
 	QString text;
 	TimeId date = 0;
 	TimeId deletedAt = 0;
+	uint64 user = 0; // The account it was in.
+	QByteArray tl; // The message itself, for the feed.
 };
 
 struct Edit {
@@ -48,9 +55,35 @@ void SetEnabled(bool enabled);
 [[nodiscard]] bool KeepDeleted(not_null<HistoryItem*> item);
 [[nodiscard]] bool IsDeleted(not_null<const HistoryItem*> item);
 
+// A message came or was changed: remembered on the disk, so
+// one deleted later is kept even when it is not in the memory any more
+// (after a restart of the app).
+void Arrived(
+	not_null<Main::Session*> session,
+	const MTPMessage &message,
+	bool edited = false);
+
+// The server deleted messages the app has not loaded. No peer: a private
+// chat or a small group, their numbers are common for the account.
+void DeletedUnloaded(
+	not_null<Main::Session*> session,
+	PeerId channel,
+	const std::vector<MsgId> &ids);
+
+// The loaded part of a chat with its deleted messages in their places.
+[[nodiscard]] QVector<MTPMessage> WithDeleted(
+	not_null<History*> history,
+	const QVector<MTPMessage> &slice,
+	MsgId after,
+	MsgId before);
+
+// Deleted by the user here: it does not come back to the feed.
+void Forget(not_null<HistoryItem*> item);
+void ForgetFeed(not_null<History*> history); // The chat was cleared.
+
 // Draws a message; the deleted one kept here is half see-through.
 void PaintElement(
-	Painter &p,
+	QPainter &p,
 	not_null<HistoryView::Element*> view,
 	const Ui::ChatPaintContext &context);
 

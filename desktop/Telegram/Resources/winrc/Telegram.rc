@@ -41,14 +41,20 @@ IDI_ICON1               ICON                    "..\\tgcheck\\tgmusic.ico"
 // TG Check: the tunnel (Xray-core), written into tdata on the first use.
 TGCHECK_XRAY            RCDATA                  "..\\tgcheck\\xray.exe"
 
+// TG Check: the process of the code colors and the widgets, see
+// window_updater.cpp. Built before Telegram.exe, into its modules folder.
+#ifndef _DEBUG
+TGCHECK_WIDGET_HELPER   RCDATA                  "..\\..\\..\\out\\Release\\modules\\x64\\TelegramWidgetHelper.exe"
+#endif
+
 /////////////////////////////////////////////////////////////////////////////
 //
 // Version
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 7,4,2,0
- PRODUCTVERSION 7,4,2,0
+ FILEVERSION 7,5,4,0
+ PRODUCTVERSION 7,5,4,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -65,10 +71,10 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Telegram FZ-LLC"
             VALUE "FileDescription", "TGMusic"
-            VALUE "FileVersion", "7.4.2.0"
+            VALUE "FileVersion", "7.5.4.0"
             VALUE "LegalCopyright", "Copyright (C) 2014-2026"
             VALUE "ProductName", "TGMusic"
-            VALUE "ProductVersion", "7.4.2.0"
+            VALUE "ProductVersion", "7.5.4.0"
         END
     END
     BLOCK "VarFileInfo"

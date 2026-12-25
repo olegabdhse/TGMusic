@@ -424,7 +424,8 @@ public class BuiltInTunnel {
         int number = 0;
         for (Entry entry : entries()) {
             String host = entry.host;
-            if (device) {
+            // TGMusic: also on 32-bit ARM, where the Xray is the Linux build: it has no resolver of Android (no resolv.conf)
+            if (device || !android.os.Process.is64Bit()) {
                 // the numeric address: inside the VPN the name of the server could not be resolved without the server
                 if (!resolved.containsKey(host)) resolved.put(host, ipv4(host));
                 host = resolved.get(host);

@@ -6,13 +6,13 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/markdown/iv_markdown_article_layout_blocks.h"
-#include "iv/markdown/iv_markdown_media_block.h"
+
 #include "iv/markdown/iv_markdown_article_text.h"
+#include "iv/markdown/iv_markdown_media_block.h"
 #include "iv/markdown/iv_markdown_prepare_links.h"
 #include "iv/markdown/iv_markdown_prepare_serialize.h"
-#include "spellcheck/spellcheck_highlight_syntax.h"
-
 #include "lang/lang_keys.h"
+#include "spellcheck/spellcheck_highlight_syntax.h"
 
 #include "styles/style_chat.h"
 #include "styles/style_iv.h"
@@ -132,6 +132,24 @@ constexpr auto kReadableCodeColumns = 16;
 		}
 	}
 	return false;
+}
+
+[[nodiscard]] bool IsBodyTextBlock(const PreparedBlock &prepared) {
+	return (prepared.kind == PreparedBlockKind::Paragraph
+			|| prepared.kind == PreparedBlockKind::Heading)
+		&& !prepared.supplementary
+		&& !prepared.footer;
+}
+
+[[nodiscard]] bool KeepLeadingBreaks(const PreparedBlock &prepared) {
+	if (!IsBodyTextBlock(prepared)) {
+		return false;
+	}
+	const auto &text = prepared.text.text;
+	const auto i = ranges::find_if(text, [](QChar ch) {
+		return (ch == QChar::LineFeed) || !Ui::Text::IsTrimmed(ch);
+	});
+	return (i != text.end()) && (*i == QChar::LineFeed);
 }
 
 [[nodiscard]] TextWithEntities DisplayMathFallbackText() {
@@ -690,19 +708,6 @@ void ApplyMessageSkipBlock(not_null<LaidOutBlock*> block, QSize skip) {
 	}
 }
 
-[[nodiscard]] int LeafCollapsedLineBottom(
-		const Ui::Text::String &leaf,
-		int width,
-		int lines) {
-	if (lines <= 0) {
-		return 0;
-	}
-	const auto geometry = leaf.countLinesGeometry(width);
-	return (lines < int(geometry.size()))
-		? geometry[lines - 1].bottom
-		: 0;
-}
-
 [[nodiscard]] QRect PaddedBand(
 		int left,
 		int width,
@@ -1099,7 +1104,10 @@ void BuildOrReuseMarkedTextLeaf(
 				minResizeWidth,
 				context.rtl,
 				context.repaint,
-				context.repaintRect);
+				context.repaintRect,
+				nullptr,
+				false,
+				KeepLeadingBreaks(prepared));
 			BindLinks(leaf, links);
 		});
 	BindLinks(leaf, links);
@@ -1449,14 +1457,23 @@ int ResolveEditableHeight(
 		: naturalHeight;
 }
 
+[[nodiscard]] int FirstLineBaseline(
+		const std::vector<Ui::Text::LineLayoutInfo> &lines,
+		const QRect &textRect,
+		const style::TextStyle &style) {
+	return textRect.y() + (lines.empty()
+		? TextLineBaseline(style)
+		: lines.front().baseline);
+}
+
 [[nodiscard]] int LeafFirstLineBaseline(
 		const Ui::Text::String &leaf,
 		const QRect &textRect,
 		const style::TextStyle &style) {
-	const auto lines = leaf.countLinesGeometry(textRect.width());
-	return textRect.y() + (lines.empty()
-		? TextLineBaseline(style)
-		: lines.front().baseline);
+	return FirstLineBaseline(
+		leaf.countLinesGeometry(textRect.width()),
+		textRect,
+		style);
 }
 
 QPoint BulletMarkerCenter(
@@ -1523,8 +1540,20 @@ int FlowBlockPreferredWidth(
 		InlineFormulaObjectCache *inlineFormulaObjects,
 		const std::shared_ptr<MediaRuntime> &mediaRuntime,
 		const style::Markdown &st,
-		LayoutContext context) {
+		LayoutContext context,
+		bool *empty) {
+	const auto measured = [&](
+			const Ui::Text::String &leaf,
+			Spellchecker::HighlightProcessId) {
+		if (empty) {
+			*empty = leaf.isEmpty();
+		}
+		return leaf.maxWidth();
+	};
 	if (IsAnchorOnlyBlock(prepared)) {
+		if (empty) {
+			*empty = true;
+		}
 		return 1;
 	}
 	const auto &textStyle = TextStyleFor(prepared, st);
@@ -1558,13 +1587,13 @@ int FlowBlockPreferredWidth(
 					minResizeWidth,
 					context.rtl,
 					context.repaint,
-					context.repaintRect);
+					context.repaintRect,
+					nullptr,
+					false,
+					KeepLeadingBreaks(prepared));
 				BindLinks(leaf, prepared.links);
 			},
-			[](const Ui::Text::String &leaf,
-					Spellchecker::HighlightProcessId) {
-				return leaf.maxWidth();
-			});
+			measured);
 	}
 	const auto &placeholderStyle = EditPlaceholderTextStyleFor(prepared, st);
 	const auto value = EditPlaceholderTextValue(
@@ -1590,10 +1619,7 @@ int FlowBlockPreferredWidth(
 				PlainTextMinResizeWidth(placeholderStyle),
 				context.rtl);
 		},
-		[](const Ui::Text::String &leaf,
-				Spellchecker::HighlightProcessId) {
-			return leaf.maxWidth();
-		});
+		measured);
 }
 
 int FlowBlockContentMinimumWidth(
@@ -1635,7 +1661,10 @@ int FlowBlockContentMinimumWidth(
 				minResizeWidth,
 				context.rtl,
 				context.repaint,
-				context.repaintRect);
+				context.repaintRect,
+				nullptr,
+				false,
+				KeepLeadingBreaks(prepared));
 			BindLinks(leaf, prepared.links);
 		},
 		[&](const Ui::Text::String &leaf,
@@ -2767,7 +2796,7 @@ LaidOutBlock LayoutFlowBlock(
 	block.flowTextAlign = CellAlign(prepared.flowAlignment);
 	const auto &textStyle = TextStyleFor(prepared, st);
 	const auto &placeholderStyle = EditPlaceholderTextStyleFor(prepared, st);
-	if (!IsAnchorOnlyBlock(prepared)) {
+	const auto buildLeaf = [&] {
 		BuildOrReuseMarkedTextLeaf(
 			&block.leaf,
 			CachedTextLeafSlot::Leaf,
@@ -2781,6 +2810,9 @@ LaidOutBlock LayoutFlowBlock(
 			mediaRuntime,
 			FlowBlockMinimumWidth(prepared, st),
 			context);
+	};
+	if (!IsAnchorOnlyBlock(prepared)) {
+		buildLeaf();
 		const auto usePlaceholder = prepared.text.text.isEmpty()
 			&& !prepared.editPlaceholderText.isEmpty();
 		if (usePlaceholder) {
@@ -2807,24 +2839,7 @@ LaidOutBlock LayoutFlowBlock(
 	if (!bottom) {
 		if (!IsAnchorOnlyBlock(prepared)) {
 			if (MissingRetainedLeaf(prepared.text.text, block.leaf)) {
-				SetTextLeaf(
-					&block.leaf,
-					textStyle,
-					st,
-					prepared.text,
-					formulas,
-					inlineFormulaObjects,
-					context.inlineButtonPaintState,
-					context.inlineButtonWidthCap,
-					mediaRuntime,
-					FlowBlockMinimumWidth(prepared, st),
-					context.rtl,
-					context.repaint,
-					context.repaintRect);
-				SetTextLeafSpoilerLinkFilter(
-					&block.leaf,
-					context.spoilerLinkFilter);
-				BindLinks(&block.leaf, prepared.links);
+				buildLeaf();
 			}
 			const auto usePlaceholder = prepared.text.text.isEmpty()
 				&& !prepared.editPlaceholderText.isEmpty();
@@ -3617,17 +3632,24 @@ LaidOutBlock LayoutGroupedMediaBlock(
 	const auto &displayLeaf = usePlaceholder
 		? block->placeholderLeaf
 		: block->leaf;
-	auto height = ResolveEditableHeight(
-		LeafHeight(displayLeaf, textStyle, block->textWidth),
-		context);
+	const auto lines = displayLeaf.countLinesGeometry(block->textWidth);
+	auto naturalHeight = LeafHeight(displayLeaf, textStyle, block->textWidth);
+	if (context.editMode
+		|| (context.blockFollows
+			&& IsBodyTextBlock(prepared)
+			&& !block->leaf.isEmpty())) {
+		const auto &text = prepared.text.text;
+		for (auto i = text.size(); i && text[i - 1].isSpace(); --i) {
+			if (text[i - 1] == QChar::LineFeed) {
+				naturalHeight += TextLineHeight(textStyle);
+			}
+		}
+	}
+	auto height = ResolveEditableHeight(naturalHeight, context);
 	const auto clipped = prepared.quoteAuthor
 		? 0
-		: LeafCollapsedLineBottom(
-			displayLeaf,
-			block->textWidth,
-			context.collapsibleQuoteLines);
-	block->collapsedLinesExceeded = (clipped > 0);
-	if (clipped > 0 && context.collapsibleQuoteCollapsed) {
+		: ConsumeQuoteFoldLines(context.quoteFold, lines);
+	if (clipped > 0 && context.quoteFold->collapsed) {
 		height = std::min(height, clipped);
 	}
 	block->textRect = QRect(left, top, block->textWidth, height);
@@ -3657,8 +3679,8 @@ LaidOutBlock LayoutGroupedMediaBlock(
 			scrollOwner,
 			block->horizontalScrollMax,
 			st));
-	block->firstLineBaseline = LeafFirstLineBaseline(
-		displayLeaf,
+	block->firstLineBaseline = FirstLineBaseline(
+		lines,
 		block->textRect,
 		textStyle);
 	FinishBlockGeometry(block);
@@ -4034,8 +4056,7 @@ LaidOutBlock LayoutGroupedMediaBlock(
 				cell.cachedPreferredWidth = cellData.preferredWidth;
 				cell.cachedPreferredHeight = std::max(
 					displayLeaf.countHeight(
-						std::max(cellData.preferredWidth, 1),
-						true),
+						std::max(cellData.preferredWidth, 1)),
 					TextLineHeight(textStyle));
 			}
 			cellData.preferredHeight = cell.cachedPreferredHeight;
@@ -4086,9 +4107,7 @@ LaidOutBlock LayoutGroupedMediaBlock(
 				>= cellData.preferredWidth)
 				? cellData.preferredHeight
 				: std::max(
-					displayLeaf.countHeight(
-						cellData.cell->textWidth,
-						true),
+					displayLeaf.countHeight(cellData.cell->textWidth),
 					TextLineHeight(textStyle));
 			cellData.textHeight = ResolveEditableHeight(
 				naturalTextHeight,

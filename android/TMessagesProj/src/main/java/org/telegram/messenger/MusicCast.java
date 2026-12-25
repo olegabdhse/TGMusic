@@ -462,6 +462,31 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
         return role;
     }
 
+    /** The music of another app of this phone (see TgDeviceMusic) shows in our players as the song of a host does. */
+    public boolean isDevice() {
+        return role == IDLE && TgDeviceMusic.shown();
+    }
+
+    /** The players show and control a song that plays elsewhere: on the host of a cast or in another app here. */
+    public boolean isElsewhere() {
+        return role == REMOTE || isDevice();
+    }
+
+    public String getDeviceSource() {
+        return TgDeviceMusic.shownSource();
+    }
+
+    static void deviceChanged() {
+        final MusicCast cast = getInstance();
+        for (Listener l : new ArrayList<>(cast.listeners)) l.onCastChanged();
+    }
+
+    /** "Играет на <device>" or "Играет в <app>". */
+    public String getElsewhereText() {
+        if (isDevice()) return TgLang.tr("Играет в %1", TgDeviceMusic.shownSource());
+        return TgLang.tr(isRemotePending() ? "Включается на %1" : "Играет на %1", peerName);
+    }
+
     public String getPeerName() {
         return peerName;
     }
@@ -499,6 +524,8 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
             hostClosed = true;
             scheduleState();
             changed();
+        } else {
+            TgDeviceMusic.close();
         }
     }
 
@@ -642,6 +669,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
     }
 
     public boolean isRemotePlaying() {
+        if (isDevice()) return TgDeviceMusic.shownPlaying();
         if (pendingSong != null) return pendingWantPlay;
         return remotePlaying;
     }
@@ -686,6 +714,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The song the players of the remote show: the chosen one while it starts, else what the host plays. */
     public Song getShownSong() {
+        if (isDevice()) return TgDeviceMusic.shownSong();
         return pendingSong != null ? pendingSong : getRemoteSong();
     }
 
@@ -835,6 +864,7 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The length of the song of the host; when the host did not know it, the length its queue gives for the song. */
     public int getRemoteDuration() {
+        if (isDevice()) return TgDeviceMusic.shownDuration();
         if (pendingSong != null) return pendingSong.duration;
         if (remoteDuration > 0) return remoteDuration;
         final Song song = getRemoteSong();
@@ -843,13 +873,14 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** The heart of the song of the host: it is in the account's saved music. */
     public boolean isRemoteLiked() {
-        if (pendingSong != null) return false;
+        if (pendingSong != null || isDevice()) return false;
         return remoteLiked;
     }
 
     /** The second the host is at now: the last one it told, and the time gone since then while it plays. */
     /** The same in milliseconds, running on smoothly between the states (for the seek lines). */
     public long getRemotePositionMs() {
+        if (isDevice()) return TgDeviceMusic.shownPositionMs();
         if (pendingSong != null) return 0; // the chosen song has not started yet
         long ms = remotePosMs;
         if (remotePlaying) ms += remoteLagMs + Math.max(0, SystemClock.elapsedRealtime() - remoteLocalAt);
@@ -2246,6 +2277,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** A button of the remote sheet: play, pause, next, prev, seek (value: seconds) or jump (value: place in the queue). */
     public void remoteCommand(String what, int value) {
+        if (isDevice()) {
+            TgDeviceMusic.command(what, value);
+            return;
+        }
         if (role != REMOTE) return;
         switch (what) {
             case "next":
@@ -2335,7 +2370,10 @@ public class MusicCast implements NotificationCenter.NotificationCenterDelegate 
 
     /** "Отключиться" / "Отключить": the link ends, the host keeps playing. */
     public void disconnect() {
-        if (role == IDLE) return;
+        if (role == IDLE) {
+            TgDeviceMusic.close();
+            return;
+        }
         sayBye(false);
         endLink("disconnect");
     }

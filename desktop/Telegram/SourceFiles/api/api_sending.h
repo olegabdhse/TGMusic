@@ -32,14 +32,22 @@ struct MusicSelectionItem {
 	Data::FileOrigin origin;
 };
 
+[[nodiscard]] bool IsEphemeralCommandMedia(const MessageToSend &message);
+
 void SendExistingDocument(
 	MessageToSend &&message,
 	not_null<DocumentData*> document,
 	std::optional<MsgId> localMessageId = std::nullopt);
 
+void ForwardSavedMusic(
+	SendAction action,
+	not_null<HistoryItem*> item,
+	Fn<void(bool)> done);
+
 void SendMusicSelection(
 	MessageToSend &&message,
-	std::vector<MusicSelectionItem> items);
+	std::vector<MusicSelectionItem> items,
+	Fn<void()> done = nullptr);
 
 void SendExistingPhoto(
 	MessageToSend &&message,
@@ -69,6 +77,9 @@ HistoryItem *MakeFilePreviewItem(
 	not_null<History*> history,
 	const std::shared_ptr<FilePrepareResult> &file,
 	const QString &localPath);
+[[nodiscard]] TextWithEntities PrepareConfirmedFileCaption(
+	not_null<History*> history,
+	const TextWithTags &caption);
 
 void SendConfirmedFile(
 	not_null<Main::Session*> session,

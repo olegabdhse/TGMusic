@@ -32,6 +32,7 @@ public:
 		Chats,
 		Profile,
 		Music,
+		News,
 	};
 
 	SectionsRail(
@@ -43,6 +44,7 @@ private:
 	void setup();
 	void setupChatsBadge();
 	void setupMainMenuIcon();
+	void setupNews();
 	void layout(int height);
 	void open(Section section);
 	void setActive(Section section);
@@ -56,12 +58,18 @@ private:
 	Ui::SideBarButton _chats;
 	Ui::SideBarButton _profile;
 	Ui::SideBarButton _music;
+	Ui::SideBarButton _news;
 	std::unique_ptr<RailUserpic> _userpic;
 	std::unique_ptr<RailGearButton> _settings;
 	std::unique_ptr<RailProxyButton> _proxy;
 	std::unique_ptr<Island> _island;
 	Section _active = Section::Chats;
+	bool _newsAvailable = false;
+	bool _newsShown = false;
 
 };
+
+// The news of Telegram came to the place of the list of chats or left it.
+void NotifyNewsShown(not_null<SessionController*> session, bool shown);
 
 } // namespace Window

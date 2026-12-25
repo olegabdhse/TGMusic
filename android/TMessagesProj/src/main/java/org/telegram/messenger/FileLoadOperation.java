@@ -854,11 +854,19 @@ public class FileLoadOperation {
         return start(stream, streamOffset, streamPriority);
     }
 
+    // TG Check: a song plays while it loads, so its beginning has to come first. The budget asks for 64 parts at once: on a
+    // slow network they come in any order, and the player waited for the first of them until almost the whole file came.
+    private boolean isMusicFile() {
+        if (parentObject instanceof MessageObject && ((MessageObject) parentObject).isMusic()) return true;
+        final String type = ext != null ? ext.toLowerCase() : "";
+        return type.endsWith("mp3") || type.endsWith("m4a") || type.endsWith("flac");
+    }
+
     // Snapshot the policy for this operation, including its connection pool.
     // Streams use it too, like TDLib, which shares one downloader between streaming and downloads.
     private void updateDownloadByteBudget() {
         useDownloadByteBudget = !MessagesController.getInstance(currentAccount).config.downloadImprovementKillswitch.get() &&
-                totalBytesCount > 0 && key == null && !encryptFile && !isPreloadVideoOperation && preloadPrefixSize == 0;
+                totalBytesCount > 0 && key == null && !encryptFile && !isPreloadVideoOperation && preloadPrefixSize == 0 && !isMusicFile();
         if (useDownloadByteBudget) {
             boolean premium = UserConfig.getInstance(currentAccount).isPremium();
             downloadConnectionsCount = premium ? ConnectionsManager.DownloadConnectionsCount : 2;

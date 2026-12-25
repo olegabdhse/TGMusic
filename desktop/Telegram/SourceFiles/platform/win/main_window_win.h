@@ -76,6 +76,8 @@ private:
 
 	void setupNativeWindowFrame();
 	void setupPreviewPasscodeLock();
+	void setupSystemFrameCheck();
+	void checkSystemFrame();
 	void updateTaskbarAndIconCounters();
 	void validateWindowTheme(bool native, bool night);
 
@@ -102,6 +104,8 @@ private:
 	crl::time _lastDeactivateTime = 0;
 
 	bool _hasActiveFrame = false;
+	int _systemFrameRetries = 0;
+	bool _systemFrameLogged = false;
 
 };
 
@@ -109,7 +113,5 @@ private:
 [[nodiscard]] int32 ScreenNameChecksum(const QScreen *screen);
 
 [[nodiscard]] QString ScreenDisplayLabel(const QScreen *screen);
-
-[[nodiscard]] QRect ScreenAvailableGeometry(const QScreen *screen);
 
 } // namespace Platform

@@ -24,7 +24,7 @@
 2. Установщик сам скачает свежую версию и поставит её в `%LOCALAPPDATA%\Programs\TGMusic`, создаст ярлыки и запустит программу.
 
 ### Android
-1. Скачайте **TGMusic.apk** из [последнего релиза](../../releases/latest) на телефон и откройте.
+1. Скачайте **TGMusic.apk** из [последнего релиза](../../releases/latest) на телефон и откройте. Для старых 32-битных телефонов — **TGMusic-armv7.apk**.
 2. Разрешите установку из этого источника, если Android попросит.
 
 ---
@@ -100,6 +100,8 @@
 </p>
 
 - Сохранение удалённых сообщений и история правок.
+- Черновики и карта активности, как на компьютере.
+- Музыка из других приложений: видна в плеерах TGMusic, прослушанные песни сохраняются в плейлисты.
 - Время с секундами у сообщений.
 - Полноэкранный плеер с «Для вас», очередью и трансляцией; уведомление и экран блокировки.
 
@@ -122,7 +124,7 @@ installer/  — веб-установщик для Windows (C#, .NET Framework 4
 ```
 
 - **Windows:** следуйте [инструкции сборки Telegram Desktop](desktop/docs/building-win-x64.md) (папка `desktop/`, подмодули: `git submodule update --init --recursive`). Свои `api_id`/`api_hash` передаются в `configure.bat` как обычно. Настройки подключения задаются в локальном файле `desktop/out/tgcheck_build_secrets.h`, который не хранится в репозитории (образец: `desktop/tgmusic_build_secrets.example.h`). Перед сборкой положите `xray.exe` из [Xray-core](https://github.com/XTLS/Xray-core/releases) (Windows 64) в `desktop/Telegram/Resources/tgcheck/` (он встраивается в exe для VPN-режима). После загрузки подмодулей примените правку подмодуля `lib_webview`: `git -C desktop/Telegram/lib_webview apply ../../patches/lib_webview.patch`.
-- **Android:** Android Studio / Gradle, `:TMessagesProj_App:assembleAfatRelease`; свои `TG_API_ID`/`TG_API_HASH`, настройки подключения и ключ подписи — в `android/local.properties` (образец: `android/local.properties.example`). Для туннеля положите `libxray.so` (Xray-core для Android arm64) в `android/TMessagesProj/src/main/jniLibs/arm64-v8a/`.
+- **Android:** Android Studio / Gradle, `:TMessagesProj_App:assembleAfatRelease`; свои `TG_API_ID`/`TG_API_HASH`, настройки подключения и ключ подписи — в `android/local.properties` (образец: `android/local.properties.example`). Для туннеля положите `libxray.so` (Xray-core для Android arm64) в `android/TMessagesProj/src/main/jniLibs/arm64-v8a/`, для 32-битной сборки (`-PONLY_ABI=armeabi-v7a`) — Xray-core для ARM32 в `armeabi-v7a/`.
 - **Установщик:** `dotnet build installer -c Release`.
 
 ## Лицензия

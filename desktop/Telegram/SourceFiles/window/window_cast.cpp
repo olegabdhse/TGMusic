@@ -67,6 +67,7 @@ constexpr auto kDeleteDelay = crl::time(20000);
 constexpr auto kMaxSkew = 60; // Seconds between "at" and now.
 constexpr auto kSearchSpinner = crl::time(2000);
 constexpr auto kSearchEmpty = crl::time(3000);
+constexpr auto kFirstStateWait = crl::time(12000);
 constexpr auto kAnswerTimeout = crl::time(60000);
 constexpr auto kPromptTimeout = crl::time(60000);
 constexpr auto kHeartbeat = crl::time(60000);
@@ -2066,6 +2067,7 @@ void Manager::handleAccept(const QString &from, const QJsonObject &c) {
 	_lastSentForYou = pending.forYou;
 	prefetch(_remote.queue);
 	_remoteSince = crl::now();
+	base::call_delayed(kFirstStateWait + 100, this, [=] { changed(); });
 	MusicCastSetPlaying(_session, false);
 	// v1.3: the sheet closes, a message says the link is made.
 	closeSheet();
@@ -2422,6 +2424,9 @@ RemoteState Manager::remoteState() const {
 	result.volume = _remote.volume;
 	result.locked = false; // v2.0: the controls never wait
 	result.starting = _lock.has_value() && _lock->move;
+	result.waiting = !result.valid()
+		&& (_remote.lastSequence < 0)
+		&& (crl::now() - _remoteSince < kFirstStateWait);
 	if (result.starting) {
 		// Nothing sounds there yet: every player (the karaoke, the media
 		// keys) shows the chosen song at its start, not running.
@@ -3386,6 +3391,7 @@ void RemotePanel::paintEvent(QPaintEvent *e) {
 	const auto pad = st::boxRowPadding.left();
 	const auto inner = width() - 2 * pad;
 	const auto has = remote.valid();
+	const auto waiting = remote.waiting;
 	const auto song = has ? remote.queue[remote.index] : MusicCastSong();
 	const auto locked = remote.locked;
 	auto top = Px(6);
@@ -3393,22 +3399,33 @@ void RemotePanel::paintEvent(QPaintEvent *e) {
 	// The cover at the left, the names at its right.
 	const auto coverSize = Px(72);
 	const auto cover = QRect(pad, top, coverSize, coverSize);
-	MusicCovers::Paint(
-		p,
-		cover,
-		has ? SongCover(session, song) : QImage(),
-		Px(10));
+	if (waiting) {
+		MusicCovers::PaintSkeleton(p, cover, Px(10), this);
+	} else {
+		MusicCovers::PaintLoading(
+			p,
+			cover,
+			has ? SongCover(session, song) : QImage(),
+			Px(10),
+			has ? (song.performer + '|' + song.title) : QString(),
+			this);
+	}
 	const auto textLeft = cover.right() + Px(14);
 	const auto textWidth = width() - pad - textLeft;
 	const auto titleFont = FontOf(st::semiboldFont, 15);
 	const auto subFont = FontOf(st::normalFont, 12);
 	const auto title = has ? song.title : Tr(u"Ничего не играет"_q);
-	p.setFont(titleFont);
-	p.setPen(st::windowBoldFg);
-	p.drawText(
-		QRect(textLeft, top + Px(14), textWidth, Px(22)),
-		Qt::AlignLeft | Qt::AlignVCenter,
-		QFontMetrics(titleFont).elidedText(title, Qt::ElideRight, textWidth));
+	if (waiting) {
+		MusicCovers::PaintSkeleton(p, QRect(textLeft, top + Px(18), textWidth * 3 / 5, Px(14)), Px(7), this);
+		MusicCovers::PaintSkeleton(p, QRect(textLeft, top + Px(41), textWidth * 2 / 5, Px(11)), Px(5), this);
+	} else {
+		p.setFont(titleFont);
+		p.setPen(st::windowBoldFg);
+		p.drawText(
+			QRect(textLeft, top + Px(14), textWidth, Px(22)),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(titleFont).elidedText(title, Qt::ElideRight, textWidth));
+	}
 	if (has) {
 		p.setFont(subFont);
 		p.setPen(st::windowSubTextFg);
@@ -3478,7 +3495,7 @@ void RemotePanel::paintEvent(QPaintEvent *e) {
 	top += Px(64);
 
 	// The queue of the host: a tap plays that song there.
-	if (remote.queue.empty()) {
+	if (remote.queue.empty() && !waiting) {
 		return;
 	}
 	p.setFont(FontOf(st::semiboldFont, 13));
@@ -3507,6 +3524,17 @@ void RemotePanel::paintEvent(QPaintEvent *e) {
 	p.save();
 	p.setClipRect(_listRect);
 	top = _listRect.y() - _listScroll;
+	if (waiting || remote.queueStale) {
+		// The queue is on its way: the shapes of its rows.
+		const auto from = int(remote.queue.size());
+		for (auto i = from; i != 6; ++i) {
+			const auto y = top + i * rowHeight;
+			const auto room = width() - 2 * pad - Px(42);
+			MusicCovers::PaintSkeleton(p, QRect(pad, y + Px(6), Px(32), Px(32)), Px(6), this);
+			MusicCovers::PaintSkeleton(p, QRect(pad + Px(42), y + Px(9), room * (6 - i % 3) / 10, Px(11)), Px(5), this);
+			MusicCovers::PaintSkeleton(p, QRect(pad + Px(42), y + Px(26), room * (3 + i % 2) / 10, Px(9)), Px(4), this);
+		}
+	}
 	for (auto i = 0; i < int(remote.queue.size()); ++i) {
 		const auto row = QRect(Px(8), top, width() - Px(16), rowHeight);
 		top += rowHeight;
@@ -3522,7 +3550,7 @@ void RemotePanel::paintEvent(QPaintEvent *e) {
 			p.drawRoundedRect(QRectF(row).adjusted(0, Px(1), 0, -Px(1)), Px(8), Px(8));
 		}
 		const auto mini = QRect(pad, row.y() + Px(6), Px(32), Px(32));
-		MusicCovers::Paint(p, mini, SongCover(session, entry), Px(6));
+		MusicCovers::PaintLoading(p, mini, SongCover(session, entry), Px(6), entry.performer + '|' + entry.title, this);
 		const auto left = mini.right() + Px(10);
 		const auto room = width() - pad - left;
 		p.setFont(nameFont);

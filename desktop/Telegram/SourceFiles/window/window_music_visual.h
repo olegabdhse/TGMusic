@@ -30,6 +30,10 @@ public:
 
 	void setGeometry(QRect rect);
 	void setShown(bool shown);
+	// The picture is there (it comes a moment after the first show).
+	[[nodiscard]] bool ready() const {
+		return _live || _worker;
+	}
 	// Keeps the frames going while the card is seen (called on paint).
 	void ensureRunning();
 	// On the whole screen (the karaoke): always the live picture, its
@@ -109,6 +113,7 @@ private:
 	bool _shown = false;
 	bool _fullscreen = false;
 	int _rhiTries = 0;
+	bool _starting = false;
 	// The frames only because the video card was slow (not failed): the
 	// live picture is tried again later and on the next show.
 	bool _slowFrames = false;

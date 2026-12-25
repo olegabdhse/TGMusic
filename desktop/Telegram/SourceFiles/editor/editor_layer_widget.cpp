@@ -22,9 +22,11 @@ namespace {
 
 LayerWidget::LayerWidget(
 	not_null<QWidget*> parent,
-	base::unique_qptr<Ui::RpWidget> content)
+	base::unique_qptr<Ui::RpWidget> content,
+	Fn<void()> shown)
 : Ui::LayerWidget(parent)
 , _content(std::move(content))
+, _shown(std::move(shown))
 , _backdrop(
 	this,
 	[=] { return Ui::CaptureUnderLayer(this); },
@@ -59,6 +61,12 @@ void LayerWidget::parentResized() {
 	}
 }
 
+void LayerWidget::showFinished() {
+	if (const auto shown = base::take(_shown)) {
+		shown();
+	}
+}
+
 void LayerWidget::keyPressEvent(QKeyEvent *e) {
 	forwardKeyEvent(e);
 }
@@ -74,11 +82,14 @@ void LayerWidget::forwardKeyEvent(not_null<QKeyEvent*> e) {
 		e->accept();
 		return;
 	}
+	const auto weak = base::make_weak(this);
 	_forwardingKeyEvent = true;
 	_keyEventIgnored = false;
 	QGuiApplication::sendEvent(_content.get(), e);
-	_forwardingKeyEvent = false;
-	e->setAccepted(!_keyEventIgnored);
+	if (weak) {
+		_forwardingKeyEvent = false;
+		e->setAccepted(!_keyEventIgnored);
+	}
 }
 
 int LayerWidget::resizeGetHeight(int newWidth) {

@@ -1,4 +1,5 @@
 {
+  "Новости": "Haberler",
   "%1 хочет подключиться": "%1 bağlanmak istiyor",
   "Управлять музыкой этого устройства с %1?": "Bu cihazın müziği %1 üzerinden kontrol edilsin mi?",
   "Разрешить": "İzin ver",
@@ -295,6 +296,7 @@
   "Черновик сохранён": "Taslak kaydedildi",
   "Не удалось прикрепить файл": "Dosya eklenemedi",
   "Черновик отправлен": "Taslak gönderildi",
+  "Видео ещё готовится, подождите немного": "Video hâlâ hazırlanıyor, biraz bekleyin",
   "Стоп": "Durdur",
   "Голосовое": "Sesli",
   "Микрофон недоступен": "Mikrofon kullanılamıyor",
@@ -373,5 +375,11 @@
   "Эти песни уже есть в плейлисте": "Bu şarkılar zaten çalma listesinde",
   "Добавлено: %1": "Eklendi: %1",
   "Добавлено песен: %1": "Eklenen şarkı: %1",
-  "Продлить ту подписку": "O aboneliği uzat"
+  "Продлить ту подписку": "O aboneliği uzat",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dans",
+  "Электронная": "Elektronik",
+  "В ваших чатах пока нет музыки": "Sohbetlerinizde henüz müzik yok"
 }

@@ -1454,7 +1454,7 @@ public class FragmentContextView extends FrameLayout implements NotificationCent
     };
 
     private static boolean isCastRemote() {
-        return org.telegram.messenger.MusicCast.getInstance().getRole() == org.telegram.messenger.MusicCast.REMOTE;
+        return org.telegram.messenger.MusicCast.getInstance().isElsewhere(); // the host of a cast, or another app of this phone
     }
 
     private final NotificationCenter.ObserversGroup[] observersGroup = new NotificationCenter.ObserversGroup[UserConfig.MAX_ACCOUNT_COUNT];

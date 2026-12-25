@@ -1,4 +1,9 @@
 {
+  "Работа в фоне": "Lavoro in background",
+  "Оставаться на связи": "Resta connesso",
+  "Не ограничивать батарею": "Non limitare la batteria",
+  "Разрешить автозапуск": "Consenti avvio automatico",
+  "Удалённое сообщение сохранится, только если успело прийти на телефон. Поэтому TGMusic остаётся на связи и показывает тихое уведомление. Если телефон закрывает приложение сам, разрешите автозапуск и снимите ограничение батареи.": "Un messaggio eliminato viene conservato solo se era arrivato sul telefono. Per questo TGMusic resta connesso e mostra una notifica silenziosa. Se il telefono chiude l'app da solo, consenti l'avvio automatico e togli il limite della batteria.",
   "Открыть в приложении": "Apri nell'app",
   "Цвета приложения TGMusic: обычная гамма и тёмная.": "I colori dell'app TGMusic: normale e scuro.",
   "Тёмная": "Scuro",
@@ -394,6 +399,7 @@
   "Других открытых устройств нет. Откройте TGMusic на телефоне или компьютере с этим же аккаунтом.": "Nessun altro dispositivo aperto. Apri TGMusic su un telefono o un computer con lo stesso account.",
   "Включить здесь?": "Riprodurre qui?",
   "Нет": "No",
+  "Играет в %1": "In riproduzione in %1",
   "Играет на %1": "In riproduzione su %1",
   "Включается на %1": "Avvio su %1",
   "Управляет %1": "Controllato da %1",
@@ -464,5 +470,18 @@
   "Добавлено: %1": "Aggiunto: %1",
   "Добавлено песен: %1": "Brani aggiunti: %1",
   "Не удалось добавить песню.": "Impossibile aggiungere il brano.",
-  "Продлить ту подписку": "Rinnova quell'abbonamento"
+  "Продлить ту подписку": "Rinnova quell'abbonamento",
+  "VK Музыка": "VK Musica",
+  "Играло на телефоне": "Ascoltato sul telefono",
+  "Музыка с телефона": "Musica dal telefono",
+  "Сохранять песни из других приложений": "Salva i brani di altre app",
+  "Android показывает, что играет в других приложениях, только с доступом к уведомлениям. Откроются настройки: включите доступ для TGMusic. Сами уведомления не читаются, данные остаются на телефоне.": "Android mostra cosa riproducono le altre app solo con l'accesso alle notifiche. Si apriranno le impostazioni: attiva l'accesso per TGMusic. Le notifiche non vengono lette, i dati restano sul telefono.",
+  "Если переключатель серый: настройки телефона → Приложения → TGMusic → ⋮ → «Разрешить ограниченные настройки».": "Se l'interruttore è grigio: impostazioni del telefono → App → TGMusic → ⋮ → «Consenti impostazioni con limitazioni».",
+  "Песня, которую вы слушали полминуты в Spotify, Яндекс Музыке, YouTube и других приложениях, попадёт в плейлист этого приложения на странице музыки.": "Un brano ascoltato per mezzo minuto in Spotify, Yandex Music, YouTube o in un'altra app finirà nella playlist di quell'app nella pagina della musica.",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dance",
+  "Электронная": "Elettronica",
+  "В ваших чатах пока нет музыки": "Ancora niente musica nelle tue chat"
 }

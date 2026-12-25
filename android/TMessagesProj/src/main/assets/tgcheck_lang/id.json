@@ -1,4 +1,9 @@
 {
+  "Работа в фоне": "Kerja di latar belakang",
+  "Оставаться на связи": "Tetap terhubung",
+  "Не ограничивать батарею": "Jangan batasi baterai",
+  "Разрешить автозапуск": "Izinkan mulai otomatis",
+  "Удалённое сообщение сохранится, только если успело прийти на телефон. Поэтому TGMusic остаётся на связи и показывает тихое уведомление. Если телефон закрывает приложение сам, разрешите автозапуск и снимите ограничение батареи.": "Pesan yang dihapus hanya disimpan jika sempat sampai di ponsel. Karena itu TGMusic tetap terhubung dan menampilkan notifikasi senyap. Jika ponsel menutup aplikasi sendiri, izinkan mulai otomatis dan cabut batas baterai.",
   "Открыть в приложении": "Buka di aplikasi",
   "Цвета приложения TGMusic: обычная гамма и тёмная.": "Warna aplikasi TGMusic: biasa dan gelap.",
   "Тёмная": "Gelap",
@@ -394,6 +399,7 @@
   "Других открытых устройств нет. Откройте TGMusic на телефоне или компьютере с этим же аккаунтом.": "Tidak ada perangkat lain yang terbuka. Buka TGMusic di ponsel atau komputer dengan akun yang sama.",
   "Включить здесь?": "Putar di sini?",
   "Нет": "Tidak",
+  "Играет в %1": "Diputar di %1",
   "Играет на %1": "Diputar di %1",
   "Включается на %1": "Memulai di %1",
   "Управляет %1": "Dikendalikan oleh %1",
@@ -464,5 +470,18 @@
   "Добавлено: %1": "Ditambahkan: %1",
   "Добавлено песен: %1": "Lagu ditambahkan: %1",
   "Не удалось добавить песню.": "Gagal menambahkan lagu.",
-  "Продлить ту подписку": "Perpanjang langganan itu"
+  "Продлить ту подписку": "Perpanjang langganan itu",
+  "VK Музыка": "VK Musik",
+  "Играло на телефоне": "Diputar di ponsel",
+  "Музыка с телефона": "Musik dari ponsel",
+  "Сохранять песни из других приложений": "Simpan lagu dari aplikasi lain",
+  "Android показывает, что играет в других приложениях, только с доступом к уведомлениям. Откроются настройки: включите доступ для TGMusic. Сами уведомления не читаются, данные остаются на телефоне.": "Android hanya menampilkan apa yang diputar aplikasi lain dengan akses notifikasi. Pengaturan akan terbuka: aktifkan akses untuk TGMusic. Notifikasi tidak dibaca, data tetap di ponsel.",
+  "Если переключатель серый: настройки телефона → Приложения → TGMusic → ⋮ → «Разрешить ограниченные настройки».": "Jika tombolnya abu-abu: setelan ponsel → Aplikasi → TGMusic → ⋮ → “Izinkan setelan terbatas”.",
+  "Песня, которую вы слушали полминуты в Spotify, Яндекс Музыке, YouTube и других приложениях, попадёт в плейлист этого приложения на странице музыки.": "Lagu yang Anda dengarkan selama setengah menit di Spotify, Yandex Music, YouTube, atau aplikasi lain masuk ke playlist aplikasi itu di halaman musik.",
+  "Поп": "Pop",
+  "Хип-хоп": "Hip-hop",
+  "Рок": "Rock",
+  "Танцевальная": "Dance",
+  "Электронная": "Elektronik",
+  "В ваших чатах пока нет музыки": "Belum ada musik di obrolan Anda"
 }

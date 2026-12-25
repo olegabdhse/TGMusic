@@ -1677,7 +1677,20 @@ void MusicVisual::setShown(bool shown) {
 		// Shown again: the live picture is tried again.
 		retryLive();
 	}
-	if (shown) {
+	if (shown && !_fullscreen && !ready()) {
+		// The first start of the video card takes a quarter of a second:
+		// the page is on the screen before it, not after.
+		if (!_starting) {
+			_starting = true;
+			base::call_delayed(300, _widget.get(), [=] {
+				_starting = false;
+				if (_shown) {
+					chooseMode();
+					ensureRunning();
+				}
+			});
+		}
+	} else if (shown) {
 		chooseMode();
 		ensureRunning();
 	} else {

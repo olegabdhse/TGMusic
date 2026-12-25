@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animation_value.h"
 #include "ui/painter.h"
 #include "ui/widgets/side_bar_button.h"
+
 #include "styles/style_dialogs.h"
 #include "styles/style_widgets.h"
 
@@ -90,10 +91,7 @@ void ChatsFiltersTabs::setTabsMode(ChatsFiltersTabsMode mode) {
 }
 
 void ChatsFiltersTabs::setSectionIcons(
-		std::vector<const style::internal::Icon*> icons) {
-	if (_sectionIcons == icons) {
-		return;
-	}
+		std::vector<SectionIcon> icons) {
 	_sectionIcons = std::move(icons);
 	if (_tabsMode != ChatsFiltersTabsMode::TextOnly) {
 		updateSectionsContentWidths();
@@ -108,7 +106,7 @@ auto ChatsFiltersTabs::sectionIcon(int index) const
 		|| index < 0
 		|| index >= int(_sectionIcons.size()))
 		? nullptr
-		: _sectionIcons[index];
+		: _sectionIcons[index].fallback;
 }
 
 int ChatsFiltersTabs::iconExtraWidth(
@@ -203,8 +201,12 @@ int ChatsFiltersTabs::calculateLockedFromX() const {
 }
 
 void ChatsFiltersTabs::setLockedFrom(int index) {
+	if (_lockedFrom == index) {
+		return;
+	}
 	_lockedFrom = index;
 	_lockedFromX = calculateLockedFromX();
+	update();
 	if (!index) {
 		_paletteLifetime.destroy();
 		return;
@@ -319,7 +321,7 @@ void ChatsFiltersTabs::paintEvent(QPaintEvent *e) {
 			labelLeft,
 			_st.labelTop,
 			section.contentWidth,
-			_st.labelStyle.font->height);
+			fontHeight);
 		if (rect.intersects(clip)) {
 			const auto locked = (_lockedFrom && (index >= _lockedFrom));
 			if (locked) {
@@ -334,13 +336,21 @@ void ChatsFiltersTabs::paintEvent(QPaintEvent *e) {
 				: section.label.maxWidth();
 			p.setPen(anim::pen(_st.labelFg, st::activeButtonFg, active));
 			if (icon) {
-				icon->paint(
-					p,
-					labelLeft,
-					_st.labelTop
-						+ (_st.labelStyle.font->height - icon->height()) / 2,
-					width(),
-					anim::color(_st.labelFg, st::activeButtonFg, active));
+				const auto size = icon->size();
+				const auto top = _st.labelTop
+					+ (fontHeight - size.height()) / 2;
+				const auto pos = QPoint(labelLeft, top);
+				const auto color = anim::color(
+					_st.labelFg,
+					st::activeButtonFg,
+					active);
+				const auto &entry = _sectionIcons[index];
+				const auto &paintEmoji = entry.paintEmoji;
+				const auto rect = myrtlrect(QRect(pos, size));
+				if (!paintEmoji
+					|| !paintEmoji(p, rect, color)) {
+					icon->paint(p, pos, width(), color);
+				}
 			}
 			if (labelWidth > 0) {
 				section.label.draw(p, {
