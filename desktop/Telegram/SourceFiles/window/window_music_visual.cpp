@@ -18,9 +18,11 @@ TG Check: the visual of the music page (see the header).
 #include "base/call_delayed.h"
 #include "base/event_filter.h"
 #include "base/debug_log.h"
+#include "settings.h"
 #include "styles/style_basic.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QSaveFile>
 #include <QtCore/QtEndian>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
@@ -38,6 +40,12 @@ namespace Window {
 namespace {
 
 constexpr auto kCoverCheck = crl::time(700);
+constexpr auto kStillFirst = crl::time(2000);
+constexpr auto kStillEvery = crl::time(30000);
+
+[[nodiscard]] QString StillPath() {
+	return cWorkingDir() + u"tdata/tgcheck_music_still.png"_q;
+}
 
 [[nodiscard]] float64 Distance(const QColor &a, const QColor &b) {
 	const auto dr = a.red() - b.red();
@@ -961,6 +969,10 @@ public:
 	void setState(const MusicLiveUniforms &state) {
 		_state = state;
 	}
+	// The next frame is read back from the video card, once.
+	void grab(Fn<void(QImage)> done) {
+		_grab = std::move(done);
+	}
 	[[nodiscard]] bool failed() const {
 		return _failed;
 	}
@@ -1076,6 +1088,28 @@ public:
 		cb->setVertexInput(0, 1, input);
 		cb->draw(4);
 		cb->endPass();
+		if (const auto done = base::take(_grab)) {
+			// Deleted by its own callback, some frames later.
+			const auto read = new QRhiReadbackResult();
+			const auto mirror = rhi->isYUpInFramebuffer();
+			read->completed = [=] {
+				const auto size = read->pixelSize;
+				if (!size.isEmpty()
+					&& read->data.size() >= size.width() * size.height() * 4) {
+					const auto image = QImage(
+						reinterpret_cast<const uchar*>(read->data.constData()),
+						size.width(),
+						size.height(),
+						size.width() * 4,
+						QImage::Format_RGBX8888);
+					done(mirror ? image.mirrored() : image.copy());
+				}
+				delete read;
+			};
+			auto after = rhi->nextResourceUpdateBatch();
+			after->readBackTexture({ _lowTexture }, read);
+			cb->resourceUpdate(after);
+		}
 
 		// The picture made in a texture lies bottom up where the frame
 		// buffer counts from the bottom.
@@ -1148,7 +1182,7 @@ private:
 			QRhiTexture::RGBA8,
 			size,
 			1,
-			QRhiTexture::RenderTarget);
+			QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource);
 		if (!_lowTexture->create()) {
 			return false;
 		}
@@ -1265,6 +1299,7 @@ private:
 	QRhiGraphicsPipeline *_upPipeline = nullptr;
 	QSize _lowSize;
 	MusicLiveUniforms _state;
+	Fn<void(QImage)> _grab;
 	QString _device;
 	bool _initialized = false;
 	bool _failed = false;
@@ -1326,6 +1361,101 @@ MusicVisual::MusicVisual(
 	for (auto i = 0; i != 3; ++i) {
 		_oldColors[i] = _colors[i];
 	}
+	restoreStill();
+}
+
+void MusicVisual::restoreStill() {
+	auto image = QImage(StillPath());
+	if (image.isNull()) {
+		return;
+	}
+	const auto parts = image.text(u"state"_q).split(' ');
+	if (parts.size() != 3 + 15
+		|| parts[0] != st::windowBg->c.name()) { // Of another theme.
+		return;
+	}
+	auto numbers = std::vector<float64>();
+	for (auto i = 1; i != int(parts.size()); ++i) {
+		auto ok = false;
+		const auto value = parts[i].toDouble(&ok);
+		if (!ok || !std::isfinite(value)) {
+			return;
+		}
+		numbers.push_back(value);
+	}
+	// The live picture goes on from this very frame.
+	// (Not for ever: the shader counts the time in small floats.)
+	if (numbers[0] < 7200. && numbers[1] < 7200.) {
+		_liveMusic = std::max(numbers[0], 0.);
+		_liveCalm = std::max(numbers[1], 0.);
+	}
+	for (auto i = 0; i != 5; ++i) {
+		for (auto j = 0; j != 3; ++j) {
+			_colors[i][j] = std::clamp(numbers[2 + i * 3 + j], 0., 1.);
+		}
+	}
+	_palette = _colors;
+	for (auto i = 0; i != 3; ++i) {
+		_oldColors[i] = _colors[i];
+	}
+	_still = std::move(image);
+}
+
+void MusicVisual::requestStill() {
+#ifdef TGC_MUSIC_LIVE
+	auto state = QStringList{
+		st::windowBg->c.name(),
+		QString::number(_liveMusic, 'f', 4),
+		QString::number(_liveCalm, 'f', 4),
+	};
+	for (const auto &color : _colors) {
+		for (const auto part : color) {
+			state.push_back(QString::number(part, 'f', 4));
+		}
+	}
+	const auto text = state.join(' ');
+	_live->grab(crl::guard(_widget.get(), [=](QImage image) {
+		image.setText(u"state"_q, text);
+		_still = image;
+		crl::async([image = std::move(image)] {
+			auto file = QSaveFile(StillPath());
+			if (file.open(QIODevice::WriteOnly)
+				&& image.save(&file, "PNG")) {
+				file.commit();
+			}
+		});
+	}));
+#endif // TGC_MUSIC_LIVE
+}
+
+// The very first start has no frame kept yet: soft drops of the colors.
+void MusicVisual::paintStill(QPainter &p, QRect r) {
+	if (!_still.isNull()) {
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(QRectF(r), _still);
+		return;
+	}
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	const auto side = float64(std::min(r.width(), r.height()));
+	const auto center = QRectF(r).center();
+	for (auto i = 0; i != 4; ++i) {
+		const auto angle = i * M_PI / 2. + 0.25;
+		const auto at = center
+			+ QPointF(std::cos(angle), std::sin(angle)) * side * 0.18;
+		const auto radius = side * 0.3;
+		auto color = QColor::fromRgbF(
+			float(std::clamp(_colors[i][0], 0., 1.)),
+			float(std::clamp(_colors[i][1], 0., 1.)),
+			float(std::clamp(_colors[i][2], 0., 1.)));
+		auto gradient = QRadialGradient(at, radius);
+		color.setAlphaF(0.75);
+		gradient.setColorAt(0., color);
+		color.setAlphaF(0.);
+		gradient.setColorAt(1., color);
+		p.setBrush(gradient);
+		p.drawEllipse(at, radius, radius);
+	}
 }
 
 MusicVisual::~MusicVisual() {
@@ -1340,7 +1470,12 @@ void MusicVisual::paint() {
 	auto p = QPainter(_widget.get());
 	const auto r = _widget->rect();
 	p.fillRect(r, st::windowBg);
-	if (_live || _frame.isNull()) {
+	if (_live) {
+		return;
+	} else if (_frame.isNull()) {
+		if (!_fullscreen) {
+			paintStill(p, r);
+		}
 		return;
 	}
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -1413,8 +1548,15 @@ void MusicVisual::chooseMode() {
 			const auto widget = _surface->rpWidget();
 			widget->setAttribute(Qt::WA_TransparentForMouseEvents);
 			placeSurface();
-			widget->show();
 			_liveCheckAt = 0;
+			_stillAt = crl::now() + kStillFirst;
+			// The first frame already has its state: no black one.
+			_last = crl::now();
+			_liveFrameAt = 0;
+			tickLive();
+			if (_surface) {
+				_surface->rpWidget()->show();
+			}
 			return;
 		}
 	}
@@ -1661,6 +1803,10 @@ void MusicVisual::tickLive() {
 			* (1. - 0.4 * _pauseK));
 	}
 	_live->setState(u);
+	if (!_fullscreen && now >= _stillAt) {
+		_stillAt = now + kStillEvery;
+		requestStill();
+	}
 #ifdef TGC_MUSIC_LIVE
 	if (_surface) {
 		_surface->rpWidget()->update();
@@ -1682,7 +1828,7 @@ void MusicVisual::setShown(bool shown) {
 		// the page is on the screen before it, not after.
 		if (!_starting) {
 			_starting = true;
-			base::call_delayed(300, _widget.get(), [=] {
+			base::call_delayed(100, _widget.get(), [=] {
 				_starting = false;
 				if (_shown) {
 					chooseMode();

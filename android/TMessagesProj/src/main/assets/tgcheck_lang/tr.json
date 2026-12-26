@@ -483,5 +483,12 @@
   "Рок": "Rock",
   "Танцевальная": "Dans",
   "Электронная": "Elektronik",
-  "В ваших чатах пока нет музыки": "Sohbetlerinizde henüz müzik yok"
+  "В ваших чатах пока нет музыки": "Sohbetlerinizde henüz müzik yok",
+  "Выбрать файл": "Dosya seç",
+  "Прослушать": "Dinle",
+  "Написать в черновик": "Taslağa yaz",
+  "Запишите голосовое заново": "Sesli mesajı yeniden kaydedin",
+  "Убрать из «Вы слушали»": "“Dinledikleriniz”den kaldır",
+  "Убрать из плейлиста": "Çalma listesinden kaldır",
+  "Нет связи с Telegram, попробуйте ещё раз": "Telegram bağlantısı yok, tekrar deneyin"
 }

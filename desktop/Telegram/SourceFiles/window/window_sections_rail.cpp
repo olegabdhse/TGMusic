@@ -886,11 +886,14 @@ void SectionsRail::open(Section section) {
 		_session->clearSectionStack();
 		break;
 	case Section::Profile:
-		// "Мой профиль" of TG Check over the list and the chat.
+		// "Мой профиль" of TG Check over the list and the chat. The news
+		// leave the place of the list, as with the other sections.
+		_session->closeNews();
 		HideMusicPage(_session);
 		ShowProfilePage(_session);
 		break;
 	case Section::Music:
+		_session->closeNews();
 		HideProfilePage(_session);
 		ShowMusicPage(_session);
 		break;

@@ -4,7 +4,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
-import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -37,7 +36,6 @@ public class TgDraftsBar extends FrameLayout {
     private final Theme.ResourcesProvider resources;
     private final Delegate delegate;
     private final LinearLayout chips;
-    private final TextView state;
     private final ImageView close;
     private String shown;
 
@@ -56,14 +54,8 @@ public class TgDraftsBar extends FrameLayout {
         chips = new LinearLayout(context);
         chips.setGravity(Gravity.CENTER_VERTICAL);
         scroll.addView(chips, new HorizontalScrollView.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT));
-        row.addView(scroll, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1.2f));
-
-        state = new TextView(context);
-        state.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-        state.setMaxLines(2);
-        state.setEllipsize(TextUtils.TruncateAt.END);
-        state.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        row.addView(state, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 6, 0, 2, 0));
+        // the whole width is for the drafts: what the mode does is written in the empty field
+        row.addView(scroll, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f));
 
         close = new ImageView(context);
         close.setScaleType(ImageView.ScaleType.CENTER);
@@ -83,22 +75,16 @@ public class TgDraftsBar extends FrameLayout {
         if (drafts.isEmpty()) return false; // it goes away with what it showed
 
         chips.removeAllViews();
-        int count = 0;
         for (int i = 0; i < drafts.size(); i++) {
             final TgDrafts.Draft draft = drafts.get(i);
             final boolean on = draft.id == active;
-            if (on) count = draft.parts.size();
             final String name = TgLang.tr("Черновик") + (drafts.size() > 1 ? " " + (i + 1) : "");
-            addChip(on || draft.parts.isEmpty() ? name : name + " · " + draft.parts.size(), on, v -> delegate.open(draft.id));
+            addChip(draft.parts.isEmpty() ? name : name + " · " + draft.parts.size(), on, v -> delegate.open(draft.id));
         }
         if (drafts.size() < TgDrafts.MAX_DRAFTS) addChip("+", false, v -> delegate.create());
 
         final boolean mode = active != 0;
-        state.setVisibility(mode ? VISIBLE : GONE);
         close.setVisibility(mode ? VISIBLE : GONE);
-        state.setText(replacing ? TgLang.tr("Чтобы перезаписать, просто запишите новое")
-            : count > 0 ? TgLang.tr("В черновике: %1 сообщ.", count)
-            : TgLang.tr("Новый черновик: отправленное сохранится сюда"));
         updateColors(mode);
         return true;
     }
@@ -127,7 +113,6 @@ public class TgDraftsBar extends FrameLayout {
         back.setColor(mode ? androidx.core.graphics.ColorUtils.blendARGB(panel, accent, .1f) : panel);
         back.setCornerRadius(dp(19));
         getChildAt(0).setBackground(back);
-        state.setTextColor(accent);
         close.setColorFilter(new android.graphics.PorterDuffColorFilter(Theme.getColor(Theme.key_chat_messagePanelIcons, resources), android.graphics.PorterDuff.Mode.SRC_IN));
         close.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(accent, .2f), Theme.RIPPLE_MASK_CIRCLE_20DP));
     }

@@ -151,6 +151,63 @@ struct Store {
 	bool sending = false;
 };
 
+// The place of a file on the servers is known to the document only.
+template <auto Member>
+struct DocumentDcAccess {
+	friend int32 DocumentDc(const DocumentData &document) {
+		return document.*Member;
+	}
+};
+template struct DocumentDcAccess<&DocumentData::_dc>;
+int32 DocumentDc(const DocumentData &document);
+
+// A song of the draft whole: after a restart nothing else knows its file.
+[[nodiscard]] QByteArray SongToTL(not_null<DocumentData*> document) {
+	const auto song = document->song();
+	const auto dc = DocumentDc(*document);
+	if (!song || !dc) {
+		return QByteArray();
+	}
+	return document->mtpInput().match([&](const MTPDinputDocument &data) {
+		using Flag = MTPDdocumentAttributeAudio::Flag;
+		auto attributes = QVector<MTPDocumentAttribute>{
+			MTP_documentAttributeAudio(
+				MTP_flags(Flag::f_title | Flag::f_performer),
+				MTP_int(document->duration() / 1000),
+				MTP_string(song->title),
+				MTP_string(song->performer),
+				MTPbytes()),
+			MTP_documentAttributeFilename(MTP_string(document->filename())),
+		};
+		return SerializeTL<MTPDocument>(MTP_document(
+			MTP_flags(0),
+			data.vid(),
+			data.vaccess_hash(),
+			data.vfile_reference(),
+			MTP_int(document->date),
+			MTP_string(document->mimeString()),
+			MTP_long(document->size),
+			MTPVector<MTPPhotoSize>(),
+			MTPVector<MTPVideoSize>(),
+			MTP_int(dc),
+			MTP_vector<MTPDocumentAttribute>(std::move(attributes))));
+	}, [](const MTPDinputDocumentEmpty &) {
+		return QByteArray();
+	});
+}
+
+[[nodiscard]] not_null<DocumentData*> PartDocument(
+		not_null<Main::Session*> session,
+		const Part &part) {
+	const auto result = session->data().document(part.documentId);
+	if (!result->hasRemoteLocation() && !part.tl.isEmpty()) {
+		if (const auto saved = DeserializeTL<MTPDocument>(part.tl)) {
+			return session->data().processDocument(*saved);
+		}
+	}
+	return result;
+}
+
 [[nodiscard]] Store &Instance() {
 	static auto result = Store();
 	return result;
@@ -468,6 +525,24 @@ bool InDraftMode(PeerId peer) {
 	return ActiveDraft(peer) != nullptr;
 }
 
+bool EditingPart(PeerId peer) {
+	const auto active = ActiveDraft(peer);
+	auto &store = Instance();
+	const auto i = store.replace.find(peer);
+	return active
+		&& (i != end(store.replace))
+		&& (i->second.draftId == active->id)
+		&& (i->second.count > 0);
+}
+
+QString FieldHint(PeerId peer) {
+	return !InDraftMode(peer)
+		? QString()
+		: EditingPart(peer)
+		? Tr(u"Редактирование сообщения черновика"_q)
+		: Tr(u"Написать в черновик"_q);
+}
+
 bool IsPreviewItem(FullMsgId id) {
 	return Instance().previewItems.contains(id);
 }
@@ -510,6 +585,7 @@ bool CaptureDocument(
 	PutPart(history->peer->id, draft, {
 		.kind = Part::Kind::Document,
 		.documentId = document->id,
+		.tl = SongToTL(document),
 	});
 	LOG(("TG Check drafts: a sticker / GIF kept in the draft"));
 	Changed(history->peer->id);
@@ -807,7 +883,7 @@ void SendPart(not_null<History*> history, int draftId, std::vector<int> group) {
 		session->api().sendMessage(std::move(message));
 	} break;
 	case Part::Kind::Document: {
-		const auto document = session->data().document(part.documentId);
+		const auto document = PartDocument(session, part);
 		if (document->hasRemoteLocation()) {
 			Api::SendExistingDocument(Api::MessageToSend(action), document);
 		}
@@ -1231,7 +1307,8 @@ protected:
 			const auto tabId = id;
 			const auto text = metrics.elidedText(title, Qt::ElideRight, Px(140));
 			const auto chip = QRect(x, y, metrics.horizontalAdvance(text) + Px(42), chipH);
-			if (chip.right() > width() - Px(260)) {
+			// Room for the plus and the cross only: the words are in the field.
+			if (chip.right() > width() - Px(88)) {
 				break;
 			}
 			const auto cross = QRect(chip.right() - Px(26), chip.y() + Px(2), Px(24), chipH - Px(4));
@@ -1276,8 +1353,7 @@ protected:
 			x = chip.right() + Px(8);
 		}
 		if (active > 0) {
-			// The draft mode: where you are and that sending goes here; the
-			// cross leaves the mode. The words take the room left only.
+			// The cross leaves the draft mode.
 			const auto close = QRect(width() - Px(36), (h - Px(24)) / 2, Px(24), Px(24));
 			PaintCross(
 				p,
@@ -1291,21 +1367,6 @@ protected:
 					choose(-1);
 				}
 			} });
-			const auto font = FontOf(st::normalFont, 12);
-			const auto room = close.x() - Px(10) - (x + Px(8));
-			if (room > Px(40)) {
-				const auto text = editing
-					? Tr(u"Редактирование сообщения черновика"_q)
-					: (activeCount > 0)
-					? Tr(u"В черновике: %1 сообщ."_q).arg(activeCount)
-					: Tr(u"Новый черновик: отправленное сохранится сюда"_q);
-				p.setPen(st::windowActiveTextFg);
-				p.setFont(font);
-				p.drawText(
-					QRect(x + Px(8), 0, room, h),
-					Qt::AlignRight | Qt::AlignVCenter,
-					QFontMetrics(font).elidedText(text, Qt::ElideRight, room));
-			}
 		}
 	}
 
@@ -1422,7 +1483,7 @@ public:
 				case Part::Kind::Document:
 					item = _history->addNewLocalMessage(
 						fields(),
-						session->data().document(part.documentId),
+						PartDocument(session, part),
 						TextWithEntities());
 					break;
 				case Part::Kind::Media:
@@ -2088,11 +2149,15 @@ void Panel::refresh() {
 	}
 	_bar->activeCount = active ? int(active->parts.size()) : 0;
 	{
-		const auto i = store.replace.find(peer);
-		_bar->editing = active
-			&& (i != end(store.replace))
-			&& (i->second.draftId == active->id)
-			&& (i->second.count > 0);
+		const auto was = _bar->editing;
+		_bar->editing = active && EditingPart(peer);
+		if (was != _bar->editing && active && hintChanged) {
+			crl::on_main(_parent, [=] {
+				if (hintChanged) {
+					hintChanged();
+				}
+			});
+		}
 	}
 	_bar->setVisible(shown);
 	_bar->update();
@@ -2147,7 +2212,7 @@ void Panel::refresh() {
 						File::Launch(part.path);
 					}
 				} else if (part.kind == Part::Kind::Document) {
-					if (const auto document = session->data().document(part.documentId).get()) {
+					if (const auto document = PartDocument(session, part).get()) {
 						if (!document->sticker()) {
 							_controller->openDocument(document, true, context);
 						}

@@ -100,6 +100,8 @@ namespace {
 		{ u"Открыть в приложении"_q, u"Open in the app"_q },
 		{ u"Текст"_q, u"Lyrics"_q },
 		{ u"Обрезать"_q, u"Trim"_q },
+		{ u"Написать в черновик"_q, u"Write to the draft"_q },
+		{ u"Показать ещё"_q, u"Show more"_q },
 		{ u"Редактирование сообщения черновика"_q, u"Editing a message of the draft"_q },
 		{ u"Перезаписать"_q, u"Record again"_q },
 

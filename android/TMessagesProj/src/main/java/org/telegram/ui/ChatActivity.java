@@ -11643,6 +11643,11 @@ public class ChatActivity extends BaseFragment implements
         final boolean wanted = draftsBar.update(org.telegram.messenger.TgDrafts.list(currentAccount, dialog_id, draftsTopic()),
             org.telegram.messenger.TgDrafts.activeId(currentAccount, dialog_id, draftsTopic()),
             org.telegram.messenger.TgDrafts.replacing(currentAccount, dialog_id, draftsTopic()));
+        if (chatActivityEnterView != null) {
+            chatActivityEnterView.setDraftHint(org.telegram.messenger.TgDrafts.activeId(currentAccount, dialog_id, draftsTopic()) == 0 ? null
+                : org.telegram.messenger.TgLang.tr(org.telegram.messenger.TgDrafts.replacing(currentAccount, dialog_id, draftsTopic())
+                    ? "Запишите голосовое заново" : "Написать в черновик"), animated);
+        }
         if (wanted == draftsBarWanted) return;
         draftsBarWanted = wanted;
         if (draftsBarAnimator != null) draftsBarAnimator.cancel();

@@ -483,5 +483,12 @@
   "Рок": "Rok",
   "Танцевальная": "Raqs",
   "Электронная": "Elektron",
-  "В ваших чатах пока нет музыки": "Chatlaringizda hali musiqa yo‘q"
+  "В ваших чатах пока нет музыки": "Chatlaringizda hali musiqa yo‘q",
+  "Выбрать файл": "Fayl tanlash",
+  "Прослушать": "Tinglash",
+  "Написать в черновик": "Qoralamaga yozish",
+  "Запишите голосовое заново": "Ovozli xabarni qayta yozing",
+  "Убрать из «Вы слушали»": "“Siz tinglagan”dan olib tashlash",
+  "Убрать из плейлиста": "Pleylistdan olib tashlash",
+  "Нет связи с Telegram, попробуйте ещё раз": "Telegram bilan aloqa yoʻq, qayta urinib koʻring"
 }

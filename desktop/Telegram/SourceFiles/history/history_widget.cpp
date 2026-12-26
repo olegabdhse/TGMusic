@@ -421,6 +421,18 @@ HistoryWidget::HistoryWidget(
 		_scroll.data(),
 		[=] { updateControlsGeometry(); });
 	_tgcDrafts->focusField = [=] { _field->setFocus(); };
+	_tgcDrafts->modeChanged = [=] {
+		if (_history) {
+			updateControlsVisibility();
+			refreshAttachBotsMenu();
+			updateFieldPlaceholder();
+		}
+	};
+	_tgcDrafts->hintChanged = [=] {
+		if (_history) {
+			updateFieldPlaceholder();
+		}
+	};
 	_tgcDrafts->setFieldText = [=](const TextWithTags &text) {
 		_field->setTextWithTags(text);
 	};
@@ -658,7 +670,9 @@ HistoryWidget::HistoryWidget(
 			_ttlInfo->setVisible(!hide);
 		}
 		if (_giftToUser) {
-			_giftToUser->setVisible(!hide);
+			_giftToUser->setVisible(!hide
+				&& _peer
+				&& !Window::Drafts::InDraftMode(_peer->id)); // TG Check
 		}
 		if (_scheduled) {
 			_scheduled->setVisible(!hide);
@@ -4806,7 +4820,9 @@ void HistoryWidget::updateControlsVisibility() {
 			}
 			if (_giftToUser) {
 				const auto was = _giftToUser->isVisible();
-				const auto now = (!_editMsgId) && (!hideExtra);
+				const auto now = (!_editMsgId)
+					&& (!hideExtra)
+					&& !Window::Drafts::InDraftMode(_peer->id); // TG Check
 				if (was != now) {
 					_giftToUser->setVisible(now);
 					rightButtonsChanged = true;
@@ -8338,6 +8354,10 @@ void HistoryWidget::updateFieldPlaceholder() {
 			return tr::lng_edit_message_text();
 		} else if (!peer) {
 			return tr::lng_message_ph();
+		} else if (const auto hint = Window::Drafts::FieldHint(peer->id)
+			; !hint.isEmpty()) {
+			// TG Check: what is sent goes to the open draft.
+			return rpl::single(hint);
 		} else if ((_kbShown || _keyboard->forceReply())
 			&& !_keyboard->placeholder().isEmpty()) {
 			return rpl::single(_keyboard->placeholder());

@@ -63,6 +63,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/vertical_layout.h"
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
+#include "window/window_music.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
@@ -1634,6 +1635,10 @@ void MusicAttachBox(
 		return wrap;
 	};
 
+	// TG Check: what was listened to and the search of the music page.
+	const auto heardSongs = browseTopLayout->add(
+		Window::CreateMusicAttachList(browseTopLayout, controller, false));
+
 	auto savedMusicController = std::make_unique<MusicSectionController>(
 		controller,
 		MusicSectionController::SavedMusicSectionTag());
@@ -1650,6 +1655,9 @@ void MusicAttachBox(
 			tr::lng_music_attach_saved_music()));
 	const auto savedMusicShowAllWrap = addShowAllButton(
 		savedMusicBlockLayout);
+
+	const auto foundSongs = content->add(
+		Window::CreateMusicAttachList(content, controller, true));
 
 	auto yourChatsController = std::make_unique<MusicSectionController>(
 		controller,
@@ -1759,6 +1767,25 @@ void MusicAttachBox(
 		bool yourChatsExpanded = false;
 	};
 	const auto state = box->lifetime().make_state<State>();
+	const auto addSongs = [=](std::vector<Api::MusicSelectionItem> items) {
+		for (const auto list : { heardSongs, foundSongs }) {
+			for (const auto &song : list->selected()) {
+				const auto document = not_null<DocumentData*>(song.document);
+				const auto known = [&](const Api::MusicSelectionItem &item) {
+					return (item.document == document);
+				};
+				if (!ranges::any_of(items, known)) {
+					items.push_back({
+						.document = document,
+						.origin = song.id
+							? Data::FileOrigin(Data::FileOriginMessage(song.id))
+							: Data::FileOrigin(),
+					});
+				}
+			}
+		}
+		return items;
+	};
 	state->searchQueryCommitTimer.setSingleShot(true);
 
 	state->sendPreparedMusic = [=](
@@ -1820,11 +1847,11 @@ void MusicAttachBox(
 		ApplySendOptions(action.options, options);
 
 		auto text = caption->getTextWithAppliedMarkdown();
-		const auto items = MakeMusicSelectionItems(
+		const auto items = addSongs(MakeMusicSelectionItems(
 			&controller->session(),
 			state->savedSelection,
 			state->yourChatsSelection,
-			state->globalSelection);
+			state->globalSelection));
 		if (items.empty()) {
 			return;
 		}
@@ -1911,11 +1938,11 @@ void MusicAttachBox(
 		const auto wasEmpty = state->selection.empty();
 		const auto captionFocused = Ui::InFocusChain(caption);
 
-		state->selection = MakeMusicSelectionItems(
+		state->selection = addSongs(MakeMusicSelectionItems(
 			&controller->session(),
 			state->savedSelection,
 			state->yourChatsSelection,
-			state->globalSelection);
+			state->globalSelection));
 		const auto remaining = std::max(
 			0,
 			MaxSelectedItems - int(state->selection.size()));
@@ -1925,6 +1952,9 @@ void MusicAttachBox(
 			int(state->yourChatsSelection.list.size()) + remaining);
 		globalSearch->setSelectedLimit(
 			int(state->globalSelection.size()) + remaining);
+		for (const auto list : { heardSongs, foundSongs }) {
+			list->setSelectedLimit(int(list->selected().size()) + remaining);
+		}
 
 		if (state->selection.empty()) {
 			caption->setText(QString());
@@ -2136,6 +2166,7 @@ void MusicAttachBox(
 			}
 			yourChatsControllerRaw->setQuery(committedQuery);
 			globalSearch->setQuery(committedQuery);
+			foundSongs->setQuery(committedQuery);
 
 			const auto savedMusicCount = savedMusic->fullCount();
 			const auto savedMusicCollapsed = !searching
@@ -2235,17 +2266,20 @@ void MusicAttachBox(
 				&& globalSearch->hasResults();
 			const auto globalSearchBusy = globalSearch->busy();
 			const auto resultsVisible = yourChatsVisible
-				|| globalSearchVisible;
+				|| globalSearchVisible
+				|| foundSongs->hasRows();
 			const auto showBrowseEmpty = !searching
 				&& !commitPending
 				&& savedMusicCountKnown
 				&& !savedMusicVisible
+				&& !heardSongs->hasRows()
 				&& yourChatsKnownEmpty;
 			const auto showSearchLoading = searching
 				&& !resultsVisible
 				&& (commitPending
 					|| !yourChatsSettled
-					|| globalSearchBusy);
+					|| globalSearchBusy
+					|| foundSongs->busy());
 			const auto showSearchEmpty = searching
 				&& !resultsVisible
 				&& !showSearchLoading;
@@ -2413,6 +2447,18 @@ void MusicAttachBox(
 		return (peerId == controller->session().user()->id);
 	}) | rpl::on_next([=](PeerId) {
 		updateSearchState();
+	}, box->lifetime());
+	rpl::merge(
+		heardSongs->stateChanged(),
+		foundSongs->stateChanged()
+	) | rpl::on_next([=] {
+		updateSearchState();
+	}, box->lifetime());
+	rpl::merge(
+		heardSongs->selectionChanged(),
+		foundSongs->selectionChanged()
+	) | rpl::on_next([=] {
+		refreshSelection();
 	}, box->lifetime());
 	globalSearch->stateChanged() | rpl::on_next([=] {
 		updateSearchState();

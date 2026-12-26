@@ -483,5 +483,12 @@
   "Рок": "Rock",
   "Танцевальная": "Dance",
   "Электронная": "Électronique",
-  "В ваших чатах пока нет музыки": "Pas encore de musique dans vos chats"
+  "В ваших чатах пока нет музыки": "Pas encore de musique dans vos chats",
+  "Выбрать файл": "Choisir un fichier",
+  "Прослушать": "Écouter",
+  "Написать в черновик": "Écrire dans le brouillon",
+  "Запишите голосовое заново": "Réenregistrez le message vocal",
+  "Убрать из «Вы слушали»": "Retirer de « Vous avez écouté »",
+  "Убрать из плейлиста": "Retirer de la playlist",
+  "Нет связи с Telegram, попробуйте ещё раз": "Pas de connexion à Telegram, réessayez"
 }

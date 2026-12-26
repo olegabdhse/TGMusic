@@ -478,6 +478,34 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         });
     }
 
+    // "You listened" and the user's own playlists (those of the apps too) give their songs away; the picked ones do not.
+    private Runnable removal(MusicHub.Track track, ArrayList<MusicHub.Track> list) {
+        if (track == null || list == null) return null;
+        if (list == hub.heard) return () -> hub.removeHeard(track);
+        final MusicHub.Playlist playlist = pagePlaylist;
+        if (list != pageTracks || playlist == null || !MusicHub.KIND_IMPORTED.equals(playlist.kind)) return null;
+        return () -> {
+            hub.removeFromPlaylist(playlist, track);
+            if (pagePlaylist != playlist) return;
+            if (playlist.tracks.isEmpty()) {
+                closePage();
+            } else {
+                pageSubtitle = playlist.caption + " · " + MusicHub.songsText(playlist.tracks.size());
+                rebuild();
+            }
+        };
+    }
+
+    private boolean showRemoveMenu(View view, MusicHub.Track track, ArrayList<MusicHub.Track> list) {
+        final Runnable remove = removal(track, list);
+        if (remove == null) return false;
+        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        org.telegram.ui.Components.ItemOptions.makeOptions(this, view)
+            .add(R.drawable.msg_delete, list == hub.heard ? TgLang.tr("Убрать из «Вы слушали»") : TgLang.tr("Убрать из плейлиста"), true, remove)
+            .show();
+        return true;
+    }
+
     private void openPlaylist(MusicHub.Playlist playlist) {
         final boolean counted = MusicHub.KIND_CHAT.equals(playlist.kind); // already says how many
         openPage(playlist.title, counted ? playlist.caption : playlist.caption + " · " + MusicHub.songsText(playlist.tracks.size()), playlist.tracks, playlist);
@@ -1903,6 +1931,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                 rememberTappedCover(this, dp(14));
                 hub.play(list, value);
             });
+            setOnLongClickListener(list == hub.heard ? v -> showRemoveMenu(this, value, list) : null);
+            setLongClickable(list == hub.heard);
         }
 
         // v2.0: a tile that gets another song while it is on the screen flows from the old one into the new one: a picture of
@@ -1949,6 +1979,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
         void bind(MusicHub.Playlist playlist) {
             track = null;
             setOnClickListener(v -> openPlaylist(playlist));
+            setOnLongClickListener(null);
+            setLongClickable(false);
             onAir.setVisibility(GONE);
             final String source = MusicHub.deviceSourceOf(playlist);
             final MusicHub.Track covered = source != null ? hub.coveredOf(playlist) : null;
@@ -2230,7 +2262,8 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
 
     private class Row extends FrameLayout {
         private final BackupImageView cover;
-        private final TextView title, subtitle, time;
+        private final TextView title, subtitle, time, drop;
+        private final LinearLayout texts;
         private MusicHub.Track track;
         private String bound;
 
@@ -2242,7 +2275,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             box.addView(coverPlaceholder(context), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             cover = new BackupImageView(context);
             box.addView(cover, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-            final LinearLayout texts = new LinearLayout(context);
+            texts = new LinearLayout(context);
             texts.setOrientation(LinearLayout.VERTICAL);
             addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, SIDE + 46 + 10, 0, 58, 0));
             title = new TextView(context);
@@ -2258,9 +2291,26 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
             time = new TextView(context);
             time.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             addView(time, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, SIDE, 0));
+            drop = new TextView(context);
+            drop.setText("✕");
+            drop.setGravity(Gravity.CENTER);
+            drop.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            drop.setContentDescription(TgLang.tr("Убрать из плейлиста"));
+            drop.setVisibility(GONE);
+            addView(drop, LayoutHelper.createFrame(44, LayoutHelper.MATCH_PARENT, Gravity.RIGHT, 0, 0, 2, 0));
         }
 
-        void bind(MusicHub.Track value) {
+        void bind(MusicHub.Track value, ArrayList<MusicHub.Track> list) {
+            final Runnable remove = removal(value, list);
+            final boolean could = drop.getVisibility() == VISIBLE;
+            drop.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
+            drop.setOnClickListener(remove == null ? null : v -> remove.run());
+            if (could != (remove != null)) {
+                drop.setVisibility(remove != null ? VISIBLE : GONE);
+                ((MarginLayoutParams) time.getLayoutParams()).rightMargin = dp(remove != null ? 46 : SIDE);
+                ((MarginLayoutParams) texts.getLayoutParams()).rightMargin = dp(remove != null ? 92 : 58);
+                requestLayout();
+            }
             track = value;
             updateOnAir();
             subtitle.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
@@ -2468,7 +2518,7 @@ public class MusicActivity extends BaseFragment implements NotificationCenter.No
                     ((MixShelf) holder.itemView).bind(hub.chatMixes);
                     break;
                 case TYPE_ROW:
-                    ((Row) holder.itemView).bind(item.track);
+                    ((Row) holder.itemView).bind(item.track, item.list);
                     break;
                 case TYPE_PAGE_TOP:
                     ((PageTop) holder.itemView).bind(item);

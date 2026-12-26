@@ -5988,7 +5988,7 @@ public class ChatAttachAlert extends AttachSheetDialog implements NotificationCe
         showLayout(colorsLayout);
     }
 
-    private void openDocumentsLayout(boolean show) {
+    void openDocumentsLayout(boolean show) {
         if (!documentsEnabled) {
             if (show) {
                 restrictedLayout = new ChatAttachRestrictedLayout(4, this, getContext(), resourcesProvider);

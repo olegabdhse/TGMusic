@@ -90,6 +90,8 @@ public class TgDeviceMusic extends NotificationListenerService {
         long since, heardFor; // since: the time up to which heardFor is counted, 0 while it does not play
         long startedAt, pausedAt;
         boolean kept, closed;
+        boolean released, asking; // a browser or a video app: the catalogues of music know this song
+        int asked;
 
         Player(MediaController controller) {
             this.controller = controller;
@@ -157,6 +159,8 @@ public class TgDeviceMusic extends NotificationListenerService {
             song = next;
             heardFor = 0;
             kept = false;
+            released = asking = false;
+            asked = 0;
             if (next != null) {
                 keepPicture(this, next, data);
                 // the notification or the picture itself often comes a moment later than the song
@@ -212,6 +216,7 @@ public class TgDeviceMusic extends NotificationListenerService {
                 final MediaSessionManager m = (MediaSessionManager) ApplicationLoader.applicationContext.getSystemService(Context.MEDIA_SESSION_SERVICE);
                 m.addOnActiveSessionsChangedListener(sessions, component(), ApplicationLoader.applicationHandler);
                 manager = m;
+                AndroidUtilities.runOnUIThread(TgDeviceMusic::checkKeptOnce, 20_000);
                 MusicJournal.add("device music: watching");
             }
             take(manager.getActiveSessions(component())); // also what the system did not tell about
@@ -315,7 +320,7 @@ public class TgDeviceMusic extends NotificationListenerService {
         player.heardFor += Math.max(0, now - player.since);
         player.since = now;
         final Song song = player.song;
-        if (player.kept || song == null || player.heardFor < HEARD_AFTER_MS || !worth(song)) return;
+        if (player.kept || song == null || player.heardFor < HEARD_AFTER_MS || !worth(player)) return;
         player.kept = true;
         final MusicHub.Track track = new MusicHub.Track();
         track.title = song.title;
@@ -334,7 +339,8 @@ public class TgDeviceMusic extends NotificationListenerService {
         final long now = SystemClock.elapsedRealtime();
         for (Player player : new java.util.ArrayList<>(players)) {
             settle(player);
-            if (player.since != 0 && !player.kept && player.song != null && worth(player.song)) {
+            askReleased(player);
+            if (player.since != 0 && !player.kept && player.song != null && worth(player)) {
                 next = Math.min(next, HEARD_AFTER_MS - player.heardFor);
             }
             if (player.since == 0 && player.startedAt != 0 && now - player.pausedAt < PAUSED_SHOWN_MS) {
@@ -376,7 +382,7 @@ public class TgDeviceMusic extends NotificationListenerService {
         for (int i = 0; i < players.size(); i++) {
             final Player player = players.get(i);
             if (player.closed || player.startedAt == 0 || player.song == null || player.song.artist.isEmpty()) continue;
-            if (player.song.browser && !worth(player.song)) continue; // a video of a page
+            if (player.song.browser && !worth(player)) continue; // a video of a page
             final boolean plays = player.since != 0;
             // both paused: the one that played last
             if (!plays && (own != null && ownPlayedAt > player.pausedAt || now - player.pausedAt >= PAUSED_SHOWN_MS)) continue;
@@ -668,11 +674,26 @@ public class TgDeviceMusic extends NotificationListenerService {
         long duration;
     }
 
+    private static boolean browser(String app) {
+        return app.contains("chrome") || app.contains("firefox") || app.contains("opera") || app.contains("brave") || app.contains("vivaldi")
+            || app.contains("emmx") || app.contains("browser") || app.contains("duckduckgo");
+    }
+
+    // Before 1.0.8 any video of a page was kept as a song.
+    private static void checkKeptOnce() {
+        if (prefs().getBoolean("pagesChecked", false)) return;
+        prefs().edit().putBoolean("pagesChecked", true).apply();
+        for (java.util.Map.Entry<String, ?> entry : prefs().getAll().entrySet()) {
+            if (entry.getKey().startsWith("app:") && browser(String.valueOf(entry.getValue()).toLowerCase())) {
+                MusicHub.getInstance(UserConfig.selectedAccount).checkKeptFrom(entry.getKey().substring(4));
+            }
+        }
+    }
+
     private static Song read(String packageName, MediaMetadata data) {
         final Song song = new Song();
         final String app = packageName.toLowerCase();
-        song.browser = app.contains("chrome") || app.contains("firefox") || app.contains("opera") || app.contains("brave") || app.contains("vivaldi")
-            || app.contains("emmx") || app.contains("browser") || app.contains("sbrowser") || app.contains("duckduckgo");
+        song.browser = browser(app);
         final boolean videos = app.equals("com.google.android.youtube") || app.contains("youtube") && !app.contains("music");
         song.source = name(app, packageName);
         song.title = text(data, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
@@ -703,7 +724,41 @@ public class TgDeviceMusic extends NotificationListenerService {
         return value != null ? value.toString().trim() : "";
     }
 
-    private static boolean worth(Song song) {
+    // The pages of a browser and the video apps name any video as "artist and title": only what the catalogues of music
+    // know is a song. A video of a site is neither kept nor shown in our players.
+    private static boolean worth(Player player) {
+        return fits(player.song) && (!player.song.browser || player.released);
+    }
+
+    private static void askReleased(Player player) {
+        final Song song = player.song;
+        if (player.since == 0 || player.released || player.asking || player.asked >= 3 || song == null || !song.browser || !fits(song)) return;
+        player.asking = true;
+        player.asked++;
+        final String key = player.key;
+        final MusicHub.Track track = new MusicHub.Track();
+        track.title = song.title;
+        track.artist = song.artist;
+        track.duration = (int) (song.duration / 1000);
+        MusicHub.getInstance(UserConfig.selectedAccount).checkReleased(track, released -> {
+            if (!TextUtils.equals(key, player.key)) return; // another one plays there already
+            if (released == null) { // no network: asked again a little later
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!TextUtils.equals(key, player.key)) return;
+                    player.asking = false;
+                    changed();
+                }, 15_000);
+                return;
+            }
+            player.asking = false;
+            player.asked = 3;
+            player.released = released;
+            MusicJournal.add("device music: " + song.source + (released ? ", a song" : ", a video, not kept"));
+            if (released) changed();
+        });
+    }
+
+    private static boolean fits(Song song) {
         if (song.title.isEmpty() || song.artist.isEmpty()) return false;
         if (song.duration == 0) return !song.browser;
         return song.duration >= MIN_SONG_MS && song.duration <= (song.browser ? MAX_BROWSER_SONG_MS : MAX_SONG_MS);

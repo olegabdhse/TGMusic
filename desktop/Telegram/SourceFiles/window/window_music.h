@@ -5,6 +5,11 @@ chats and the album player. Songs are played by the Telegram player.
 */
 #pragma once
 
+#include "ui/rp_widget.h"
+#include "base/object_ptr.h"
+
+class DocumentData;
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -16,6 +21,30 @@ class SessionController;
 // The page widget is a child of the main widget with this object name,
 // the main widget places it over the chat card.
 [[nodiscard]] QString MusicPageObjectName();
+
+// The songs of the music page in the box of attaching music.
+struct MusicAttachSong {
+	DocumentData *document = nullptr;
+	FullMsgId id;
+};
+class MusicAttachList : public Ui::RpWidget {
+public:
+	using RpWidget::RpWidget;
+
+	virtual void setQuery(const QString &query) = 0;
+	[[nodiscard]] virtual bool hasRows() const = 0;
+	[[nodiscard]] virtual bool busy() const = 0;
+	[[nodiscard]] virtual rpl::producer<> stateChanged() const = 0;
+	[[nodiscard]] virtual rpl::producer<> selectionChanged() const = 0;
+	[[nodiscard]] virtual auto selected() const
+		-> const std::vector<MusicAttachSong> & = 0;
+	virtual void setSelectedLimit(int limit) = 0;
+};
+// search: what a query finds, else what was listened to.
+[[nodiscard]] object_ptr<MusicAttachList> CreateMusicAttachList(
+	QWidget *parent,
+	not_null<SessionController*> controller,
+	bool search);
 
 void ShowMusicPage(not_null<SessionController*> controller);
 void HideMusicPage(not_null<SessionController*> controller);

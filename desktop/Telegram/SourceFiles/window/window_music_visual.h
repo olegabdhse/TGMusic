@@ -81,6 +81,11 @@ private:
 	void useFrames(const QString &reason, bool slow = false);
 	void retryLive();
 	void placeSurface();
+	// The last frame of the last time, with the state it was made of: on
+	// the place of the live picture until that one is ready.
+	void restoreStill();
+	void requestStill();
+	void paintStill(QPainter &p, QRect r);
 	void tick();
 	void tickLive();
 	void updateAudio(float64 dt);
@@ -114,6 +119,8 @@ private:
 	bool _fullscreen = false;
 	int _rhiTries = 0;
 	bool _starting = false;
+	QImage _still;
+	crl::time _stillAt = 0;
 	// The frames only because the video card was slow (not failed): the
 	// live picture is tried again later and on the next show.
 	bool _slowFrames = false;

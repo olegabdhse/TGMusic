@@ -483,5 +483,12 @@
   "Рок": "Rock",
   "Танцевальная": "Dance",
   "Электронная": "Elektronik",
-  "В ваших чатах пока нет музыки": "Belum ada musik di obrolan Anda"
+  "В ваших чатах пока нет музыки": "Belum ada musik di obrolan Anda",
+  "Выбрать файл": "Pilih file",
+  "Прослушать": "Dengarkan",
+  "Написать в черновик": "Tulis ke draf",
+  "Запишите голосовое заново": "Rekam ulang pesan suara",
+  "Убрать из «Вы слушали»": "Hapus dari “Yang Anda dengar”",
+  "Убрать из плейлиста": "Hapus dari playlist",
+  "Нет связи с Telegram, попробуйте ещё раз": "Tidak ada koneksi ke Telegram, coba lagi"
 }

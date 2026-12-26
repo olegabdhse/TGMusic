@@ -787,6 +787,26 @@ void SendMusicSelection(
 	if (items.empty()) {
 		return;
 	}
+	// TG Check: in the draft mode the songs go into the draft.
+	if (Window::Drafts::InDraftMode(message.action.history->peer->id)) {
+		auto captured = false;
+		for (const auto &item : items) {
+			captured = Window::Drafts::CaptureDocument(
+				message.action.history,
+				item.document) || captured;
+		}
+		if (captured) {
+			if (!message.textWithTags.text.trimmed().isEmpty()) {
+				(void)Window::Drafts::CaptureText(
+					message.action.history,
+					message.textWithTags);
+			}
+			if (done) {
+				done();
+			}
+			return;
+		}
+	}
 
 	auto caption = TextWithEntities{
 		std::move(message.textWithTags.text),

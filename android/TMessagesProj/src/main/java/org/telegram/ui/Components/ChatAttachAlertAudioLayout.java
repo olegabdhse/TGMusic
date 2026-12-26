@@ -34,8 +34,10 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MusicHub;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.TgLang;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.audioinfo.AudioInfo;
@@ -47,13 +49,16 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.ActionBar.ThemeDescription;
 import org.telegram.ui.Cells.SharedAudioCell;
+import org.telegram.ui.TgSongCell;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -82,7 +87,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
     private boolean loadingAudio;
 
     private ArrayList<MediaController.AudioEntry> audioEntries = new ArrayList<>();
-    private final HashSet<MediaController.AudioEntry> selectedAudios = new HashSet<>();
+    private final LinkedHashSet<MediaController.AudioEntry> selectedAudios = new LinkedHashSet<>(); // they go in the order chosen
 
     private MessagesController.SavedMusicList savedMusicList;
     private ArrayList<MediaController.AudioEntry> profileEntries = new ArrayList<>();
@@ -125,16 +130,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
                 final boolean wasEmpty = TextUtils.isEmpty(query);
                 query = s.toString().trim();
 
-                AndroidUtilities.cancelRunOnUIThread(searchChatsRunnable);
-                if (!TextUtils.isEmpty(query)) {
-                    loadingSearchChats = query != null && query.length() >= 0;
-                    if (!TextUtils.equals(lastSearchChatsQuery, query)) {
-                        foundInChats.clear();
-                        searchChatsNextRate = 0;
-                        searchChatsHasMore = false;
-                    }
-                    AndroidUtilities.runOnUIThread(searchChatsRunnable, 1500);
-                }
+                searchSongs();
 
                 AndroidUtilities.cancelRunOnUIThread(searchGlobalRunnable);
                 if (!TextUtils.isEmpty(query)) {
@@ -285,9 +281,22 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         items.add(UItem.asSpace(-100, dp(1)));
+        if (TextUtils.isEmpty(query) && canChooseFile()) {
+            adapter.whiteSectionStart();
+            items.add(UItem.asButton(CHOOSE_FILE, R.drawable.msg_folders, TgLang.tr("Выбрать файл")).accent());
+            adapter.whiteSectionEnd();
+            items.add(UItem.asShadow(-94, null));
+        }
         int firstIndex = items.size();
         if (TextUtils.isEmpty(query)) {
+            addSongs(items, adapter, firstIndex, 50, TgLang.tr("Вы слушали"), heard, heardShown);
+            if (!heard.isEmpty() && (loadingAudio || !audioEntries.isEmpty())) {
+                items.add(UItem.asShadow(-93, null));
+            }
             adapter.whiteSectionStart();
+            if (!heard.isEmpty() && (loadingAudio || !audioEntries.isEmpty())) {
+                items.add(UItem.asHeader(10, getString(R.string.AudioSearchLocal)));
+            }
             for (int i = 0; i < audioEntries.size(); ++i) {
                 final MediaController.AudioEntry audioEntry = audioEntries.get(i);
                 audioEntry.messageObject.setQuery(null);
@@ -393,28 +402,17 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             }
             adapter.whiteSectionEnd();
 
-            if (foundInChats != null && (!foundInChats.isEmpty() || searchChatsRequestId >= 0 || loadingSearchChats)) {
+            addSongs(items, adapter, firstIndex, 51, TgLang.tr("Вы слушали"), foundHeard, foundHeard.size());
+            addSongs(items, adapter, firstIndex, 52, TgLang.tr("Музыкальные боты"), foundBots, foundBots.size());
+            addSongs(items, adapter, firstIndex, 53, TgLang.tr("В Telegram"), foundTelegram, foundTelegram.size());
+            if (searchingSongs) {
                 if (items.size() > firstIndex) {
-                    items.add(UItem.asShadow(-98, null));
+                    items.add(UItem.asShadow(-95, null));
                 }
                 adapter.whiteSectionStart();
-                items.add(UItem.asHeader((searchChatsRequestId >= 0 || loadingSearchChats) && foundInChats.isEmpty() ? 25 : 20, getString(R.string.AudioSearchChats)));
-                for (int i = 0; i < foundInChats.size(); ++i) {
-                    final MediaController.AudioEntry audioEntry = foundInChats.get(i);
-                    audioEntry.messageObject.setQuery(query);
-                    items.add(
-                        SharedAudioCell.Factory.as(audioEntry, this::needPlayMessage)
-                            .setChecked(selectedAudios.contains(audioEntry))
-                    );
-                }
-                if (searchChatsRequestId >= 0 || loadingSearchChats) {
-                    items.add(UItem.asFlicker(21, FlickerLoadingView.AUDIO_TYPE));
-                    items.add(UItem.asFlicker(22, FlickerLoadingView.AUDIO_TYPE));
-                    items.add(UItem.asFlicker(23, FlickerLoadingView.AUDIO_TYPE));
-                }
-                if (searchChatsHasMore) {
-                    items.add(UItem.asButton(LOAD_MORE_SEARCH_CHATS, R.drawable.arrow_more, getString(R.string.ShowMore)).accent());
-                }
+                items.add(UItem.asFlicker(21, FlickerLoadingView.AUDIO_TYPE));
+                items.add(UItem.asFlicker(22, FlickerLoadingView.AUDIO_TYPE));
+                items.add(UItem.asFlicker(23, FlickerLoadingView.AUDIO_TYPE));
                 adapter.whiteSectionEnd();
             }
 
@@ -454,6 +452,150 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
         items.add(UItem.asShadow(-99, null));
     }
 
+    // ===================================================================== TG Check: the songs of the music page
+
+    private static final int CHOOSE_FILE = 4, MORE_HEARD = 5, HEARD_STEP = 20;
+
+    private final ArrayList<TgSongCell.Song> heard = new ArrayList<>(), foundHeard = new ArrayList<>(), foundBots = new ArrayList<>(), foundTelegram = new ArrayList<>();
+    private final HashMap<MusicHub.Track, TgSongCell.Song> songs = new HashMap<>();
+    private int heardShown = HEARD_STEP;
+    private boolean searchingSongs;
+    private TgSongCell.Song toPlay; // the cover pressed last: the file found late does not start instead of another one
+
+    private MusicHub hub() {
+        return MusicHub.getInstance(parentAlert.currentAccount);
+    }
+
+    private boolean canChooseFile() {
+        return !parentAlert.isStoryAudioPicker && !parentAlert.isPollAttach && parentAlert.editingMessageObject == null;
+    }
+
+    private void takeSongs(ArrayList<TgSongCell.Song> to, ArrayList<MusicHub.Track> from) {
+        to.clear();
+        for (MusicHub.Track track : from) {
+            TgSongCell.Song song = songs.get(track);
+            if (song == null) songs.put(track, song = new TgSongCell.Song(track));
+            to.add(song);
+        }
+    }
+
+    private void searchSongs() {
+        final String asked = query == null ? "" : query;
+        foundHeard.clear();
+        foundBots.clear();
+        foundTelegram.clear();
+        searchingSongs = asked.length() >= 2;
+        hub().search(asked, (history, bots, telegram, loading) -> {
+            if (!TextUtils.equals(asked, query)) return;
+            searchingSongs = loading;
+            takeSongs(foundHeard, history);
+            takeSongs(foundBots, bots);
+            takeSongs(foundTelegram, telegram);
+            updateWithSavingScroll();
+        });
+    }
+
+    private void addSongs(ArrayList<UItem> items, UniversalAdapter adapter, int firstIndex, int id, String title, ArrayList<TgSongCell.Song> list, int shown) {
+        if (list.isEmpty()) return;
+        if (items.size() > firstIndex) {
+            items.add(UItem.asShadow(-id - 100, null));
+        }
+        adapter.whiteSectionStart();
+        items.add(UItem.asHeader(id, title));
+        for (int i = 0; i < Math.min(shown, list.size()); i++) {
+            items.add(TgSongCell.Factory.as(list.get(i), this::playSong));
+        }
+        if (shown < list.size()) {
+            items.add(UItem.asButton(MORE_HEARD, R.drawable.arrow_more, getString(R.string.ShowMore)).accent());
+        }
+        adapter.whiteSectionEnd();
+    }
+
+    private void updateSongCells() {
+        for (int i = 0; i < listView.getChildCount(); i++) {
+            if (listView.getChildAt(i) instanceof TgSongCell) ((TgSongCell) listView.getChildAt(i)).update(true);
+        }
+    }
+
+    // The file of the song: known already, or looked for in the chats and the bots as the music page does.
+    private void findSong(TgSongCell.Song song, Runnable found) {
+        if (song.entry != null) {
+            found.run();
+            return;
+        }
+        if (song.finding) return;
+        song.finding = true;
+        updateSongCells();
+        hub().fileOf(song.track, message -> {
+            song.finding = false;
+            if (message != null) {
+                song.entry = new MediaController.AudioEntry();
+                song.entry.author = song.track.artist;
+                song.entry.title = song.track.title;
+                song.entry.duration = song.track.duration;
+                song.entry.messageObject = message;
+            }
+            final boolean here = parentAlert.isShowing() && !sendPressed && parentAlert.getCurrentAttachLayout() == this;
+            if (here && message == null) {
+                song.checked = false;
+                if (toPlay == song) toPlay = null;
+                android.widget.Toast.makeText(getContext(), TgLang.tr(song.track.unanswered ? "Нет связи с Telegram, попробуйте ещё раз" : "Эта песня не нашлась в Telegram"), android.widget.Toast.LENGTH_SHORT).show();
+            } else if (here) {
+                found.run();
+                if (toPlay == song) playSong(song); // pressed while it was looked for
+                if (song.checked && !selectedAudios.contains(song.entry)) choose(song);
+            }
+            updateSongCells();
+        });
+    }
+
+    private void playSong(TgSongCell.Song song) {
+        toPlay = song;
+        if (song.entry == null) {
+            findSong(song, () -> {});
+            return;
+        }
+        toPlay = null;
+        final MessageObject message = song.entry.messageObject;
+        final MediaController player = MediaController.getInstance();
+        if (player.isPlayingMessage(message)) {
+            if (player.isMessagePaused()) player.playMessage(message);
+            else player.pauseMessage(message);
+        } else {
+            needPlayMessage(message);
+        }
+        updateSongCells();
+    }
+
+    private void onSongClick(TgSongCell.Song song) {
+        if (song.checked) { // chosen, or still looked for
+            song.checked = false;
+            if (song.entry != null && selectedAudios.remove(song.entry)) parentAlert.updateCountButton(2);
+            updateSongCells();
+            return;
+        }
+        song.checked = true;
+        if (song.entry != null) choose(song);
+        else findSong(song, () -> {});
+        updateSongCells();
+    }
+
+    private void choose(TgSongCell.Song song) {
+        if (parentAlert.isStoryAudioPicker || parentAlert.isPollAttach) {
+            sendPressed = true;
+            final ArrayList<MessageObject> audios = new ArrayList<>();
+            audios.add(song.entry.messageObject);
+            delegate.didSelectAudio(audios, parentAlert.getCommentView().getText(), false, 0, 0, 0, false, 0);
+        } else if (maxSelectedFiles >= 0 && selectedAudios.size() >= maxSelectedFiles) {
+            song.checked = false;
+            showErrorBox(LocaleController.formatString(R.string.PassportUploadMaxReached, LocaleController.formatPluralString("Files", maxSelectedFiles)));
+            return;
+        } else {
+            selectedAudios.add(song.entry);
+        }
+        parentAlert.updateCountButton(1);
+    }
+
     private void updateWithSavingScroll() {
         AndroidUtilities.cancelRunOnUIThread(updateWithSavingScrollRunnable);
         AndroidUtilities.runOnUIThread(updateWithSavingScrollRunnable);
@@ -489,6 +631,16 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             return;
         } else if (item != null && item.id == LOAD_MORE_SEARCH_GLOBAL) {
             searchGlobal();
+            return;
+        } else if (item != null && item.id == CHOOSE_FILE) {
+            parentAlert.openDocumentsLayout(true);
+            return;
+        } else if (item != null && item.id == MORE_HEARD) {
+            heardShown += HEARD_STEP;
+            listView.adapter.update(true);
+            return;
+        } else if (view instanceof TgSongCell) {
+            onSongClick(((TgSongCell) view).song());
             return;
         }
         if (!(view instanceof SharedAudioCell)) {
@@ -541,6 +693,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
     @Override
     public void onDestroy() {
         onHide();
+        if (searchingSongs) hub().search("", null); // nobody waits for the answers
         NotificationCenter.getInstance(parentAlert.currentAccount).removeObserver(this, NotificationCenter.messagePlayingDidReset);
         NotificationCenter.getInstance(parentAlert.currentAccount).removeObserver(this, NotificationCenter.messagePlayingDidStart);
         NotificationCenter.getInstance(parentAlert.currentAccount).removeObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
@@ -553,6 +706,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             MediaController.getInstance().cleanupPlayer(true, true);
         }
         playingAudio = null;
+        toPlay = null;
     }
 
     private boolean isSearching() {
@@ -633,8 +787,10 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
 
     @Override
     public void onShow(ChatAttachAlert.AttachAlertLayout previousLayout) {
-        searchChats();
+        if (TextUtils.isEmpty(query)) searchChats();
         savedMusicList.load();
+        takeSongs(heard, hub().history);
+        heardShown = HEARD_STEP;
 
         listView.layoutManager.scrollToPositionWithOffset(0, 0);
         listView.adapter.update(false);
@@ -643,11 +799,13 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
     @Override
     public void onHidden() {
         selectedAudios.clear();
+        for (TgSongCell.Song song : songs.values()) song.checked = false;
     }
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.messagePlayingDidReset || id == NotificationCenter.messagePlayingDidStart || id == NotificationCenter.messagePlayingPlayStateChanged) {
+            updateSongCells();
             if (id == NotificationCenter.messagePlayingDidReset || id == NotificationCenter.messagePlayingPlayStateChanged) {
                 int count = listView.getChildCount();
                 for (int a = 0; a < count; a++) {

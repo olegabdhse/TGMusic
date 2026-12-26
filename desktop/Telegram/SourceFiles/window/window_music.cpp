@@ -17,6 +17,7 @@ right "You listened" on top with the album player below.
 #include "window/window_vsync.h"
 #include "boxes/abstract_box.h"
 #include "styles/style_layers.h"
+#include "styles/style_overview.h"
 #include "styles/style_boxes.h"
 #include "ui/widgets/labels.h"
 #include "ui/layers/generic_box.h"
@@ -102,6 +103,13 @@ constexpr auto kChatsPerPage = 4;
 
 [[nodiscard]] int Px(int value) {
 	return style::ConvertScale(value);
+}
+
+// A look at the page of a new user: started with TGMUSIC_EMPTY set, the page
+// reads, loads and saves nothing, the lists of the user stay as they are.
+[[nodiscard]] bool EmptyLook() {
+	static const auto result = qEnvironmentVariableIsSet("TGMUSIC_EMPTY");
+	return result;
 }
 
 [[nodiscard]] QString HistoryFile() {
@@ -3182,15 +3190,22 @@ private:
 				Window::Tr(u"Для вас"_q),
 				starter
 					? Window::Tr(u"Пока из ваших чатов — подбор подстроится, когда начнёте слушать"_q)
+					: (shown.empty()
+						&& !_data.forYouLoading
+						&& !_data.chartLoading
+						&& !_data.chatsLoading)
+					? QString()
 					: popular
 					? Window::Tr(u"Самое популярное сейчас"_q)
 					: Window::Tr(u"По последним песням"_q));
-			listenPill(p, forYouWidth, top, [=] {
-				const auto &shown = forYouShown();
-				if (play && !shown.empty()) {
-					play(shown, 0);
-				}
-			});
+			if (!shown.empty()) {
+				listenPill(p, forYouWidth, top, [=] {
+					const auto &shown = forYouShown();
+					if (play && !shown.empty()) {
+						play(shown, 0);
+					}
+				});
+			}
 			const auto gap = Px(14);
 			const auto size = (forYouWidth - gap * 3) / 4;
 			const auto picking = shown.empty()
@@ -3592,11 +3607,13 @@ private:
 				update();
 			});
 		}
-		listenPill(p, (count > visible) ? (arrows.x() - Px(10)) : width, top, [=] {
-			if (play && !tracks.empty()) {
-				play(tracks, 0);
-			}
-		});
+		if (count > 0) {
+			listenPill(p, (count > visible) ? (arrows.x() - Px(10)) : width, top, [=] {
+				if (play && !tracks.empty()) {
+					play(tracks, 0);
+				}
+			});
+		}
 		if (!count && loading && p) {
 			for (auto i = 0; i != visible; ++i) {
 				const auto x = i * (size + gap);
@@ -4335,9 +4352,9 @@ protected:
 			p.setFont(FontOf(st::semiboldFont, 16));
 			p.drawText(QRect(pad, top, inner, Px(28)), Qt::AlignLeft | Qt::AlignVCenter, Window::Tr(u"Вы слушали"_q));
 			const auto listen = QRect(width() - pad - Px(86), top, Px(86), Px(28));
-			PaintPill(p, listen, QString(QChar(0x25B7)) + Window::Tr(u"  Слушать"_q), listen.contains(_mouse));
-			_hits.push_back({ listen, [=] { if (play && !_history.empty()) play(_history, 0); } });
 			if (!_history.empty()) {
+				PaintPill(p, listen, QString(QChar(0x25B7)) + Window::Tr(u"  Слушать"_q), listen.contains(_mouse));
+				_hits.push_back({ listen, [=] { if (play && !_history.empty()) play(_history, 0); } });
 				p.setPen(st::windowSubTextFg);
 				p.setFont(FontOf(st::normalFont, 12));
 				p.drawText(
@@ -4976,7 +4993,7 @@ public:
 		loadHistory();
 		loadChart();
 		// Nothing waits forever: no answer in this time is said in words.
-		base::call_delayed(25000, this, [=] {
+		base::call_delayed(EmptyLook() ? 10 : 25000, this, [=] {
 			updateHome([](MusicHome::Data &data) {
 				data.chartLoading = false;
 				data.playlistsLoading = false;
@@ -5089,6 +5106,25 @@ public:
 	}
 	[[nodiscard]] rpl::producer<> homeUpdates() const {
 		return _homeUpdates.events();
+	}
+	// For the attach box: what was listened to, the same search.
+	[[nodiscard]] const std::vector<Track> &heardTracks() const {
+		return _history;
+	}
+	[[nodiscard]] static bool Matches(
+			const Track &track,
+			const QString &query) {
+		return MatchesQuery(track, query);
+	}
+	[[nodiscard]] static std::vector<Track> Mixed(
+			const std::vector<std::pair<int, std::vector<Track>>> &answers,
+			const std::vector<Track> &history) {
+		return Interleave(answers, history);
+	}
+	void findTrack(
+			const Track &track,
+			Fn<void(std::optional<Track>)> done) {
+		resolveTrack(track, std::move(done), 12);
 	}
 	void playTracks(std::vector<Track> tracks, int index) {
 		playList(std::move(tracks), index);
@@ -5563,6 +5599,9 @@ private:
 	}
 
 	void saveRemoved() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto root = QJsonObject();
 		for (const auto &[key, set] : _removed) {
 			auto list = QJsonArray();
@@ -5597,6 +5636,19 @@ private:
 		const auto opened = currentHome().opened;
 		if (!opened) {
 			return;
+		} else if (opened->link.startsWith(HeardPrefix())) {
+			// The songs of an app: out of what is kept itself (played
+			// there again, the song comes back).
+			updateHome([&](MusicHome::Data &data) {
+				if (data.opened) {
+					auto &tracks = data.opened->tracks;
+					tracks.erase(ranges::remove_if(tracks, [&](const Track &t) {
+						return TrackKey(t) == TrackKey(track);
+					}), end(tracks));
+				}
+			});
+			SystemMusic::RemoveHeardSong(track.title, track.performer);
+			return;
 		}
 		loadRemoved();
 		_removed[PlaylistKey(*opened)].emplace(TrackKey(track));
@@ -5619,6 +5671,9 @@ private:
 	// The chart under the playlists: the top songs of the moment (Deezer),
 	// each found in Telegram when played, as the other songs.
 	void loadChart() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto &shelves = Shelves();
 		if (!shelves.chart.empty()) {
 			updateHome([&](MusicHome::Data &data) {
@@ -5766,6 +5821,9 @@ private:
 	}
 
 	void loadCache() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto file = QFile(CacheFile());
 		if (file.open(QIODevice::ReadOnly)) {
 			const auto root = QJsonDocument::fromJson(file.readAll()).object();
@@ -5812,6 +5870,9 @@ private:
 	}
 
 	void saveCache() {
+		if (EmptyLook()) {
+			return;
+		}
 		const auto &data = currentHome();
 		auto mixes = QJsonArray();
 		for (const auto &mix : _builtMixes) {
@@ -6298,6 +6359,9 @@ private:
 	}
 
 	void setupFavorites() {
+		if (EmptyLook()) {
+			return;
+		}
 		const auto self = _session->user()->id;
 		auto &saved = _session->data().savedMusic();
 		const auto refresh = [=] {
@@ -6743,6 +6807,9 @@ private:
 	}
 
 	void requestChatsMusic() {
+		if (EmptyLook()) {
+			return;
+		}
 		LoadChatsMusic(_session, this, crl::guard(this, [=](std::vector<Data::MessagePosition> positions, bool last) {
 			if (!last && _chatsFromCache) {
 				return;
@@ -6965,6 +7032,9 @@ private:
 	};
 
 	void requestForYou(bool soon = true, bool force = false) {
+		if (EmptyLook()) {
+			return;
+		}
 		if (Cast::CurrentMode(_session) == Cast::Mode::Host) {
 			// v1.4: linked, "For you" is the controlling device's; the own
 			// one is made again after the link, with the next new songs.
@@ -7264,6 +7334,9 @@ private:
 	}
 
 	void loadPickedPlaylists() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto file = QFile(PlaylistsFile());
 		if (!file.open(QIODevice::ReadOnly)) {
 			return;
@@ -7290,6 +7363,9 @@ private:
 	}
 
 	void savePickedPlaylists(const std::vector<Playlist> &playlists) {
+		if (EmptyLook()) {
+			return;
+		}
 		auto list = QJsonArray();
 		for (const auto &playlist : playlists) {
 			list.append(QJsonObject{
@@ -7311,6 +7387,9 @@ private:
 	}
 
 	void requestPlaylists(bool force = false) {
+		if (EmptyLook()) {
+			return;
+		}
 		if (currentHome().playlists.empty()) {
 			loadPickedPlaylists();
 		}
@@ -7658,6 +7737,9 @@ private:
 	// Nothing listened yet: the popular songs of the genres, so the first
 	// entry has what to play; the own mixes come after three songs.
 	void loadStarterMixes() {
+		if (EmptyLook()) {
+			return;
+		}
 		const auto generation = ++_mixGeneration;
 		_starterMixes = true;
 		publishMixes();
@@ -7719,6 +7801,9 @@ private:
 	}
 
 	void rebuildMixes() {
+		if (EmptyLook()) {
+			return;
+		}
 		if (_history.size() < 3) {
 			loadStarterMixes();
 			return;
@@ -8021,6 +8106,9 @@ private:
 	}
 
 	void loadImported() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto file = QFile(ImportedFile());
 		if (!file.open(QIODevice::ReadOnly)) {
 			return;
@@ -8052,6 +8140,9 @@ private:
 	}
 
 	void saveImported() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto list = QJsonArray();
 		for (const auto &playlist : _imported) {
 			if (playlist.link.startsWith(HeardPrefix())) {
@@ -8089,6 +8180,9 @@ private:
 	// One playlist for each source of the music of the computer, apart
 	// from the playlists added from the same service.
 	void loadHeard() {
+		if (EmptyLook()) {
+			return;
+		}
 		_imported.erase(ranges::remove_if(_imported, [](const Playlist &p) {
 			return p.link.startsWith(HeardPrefix());
 		}), end(_imported));
@@ -8354,6 +8448,9 @@ private:
 	}
 
 	void loadHistory() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto file = QFile(HistoryFile());
 		if (!file.open(QIODevice::ReadOnly)) {
 			return;
@@ -8421,6 +8518,9 @@ private:
 	}
 
 	void saveHistory() {
+		if (EmptyLook()) {
+			return;
+		}
 		auto list = QJsonArray();
 		for (const auto &entry : _history) {
 			list.append(QJsonObject{
@@ -11559,6 +11659,494 @@ namespace {
 	return nullptr;
 }
 
+// TG Check: the songs of the music page in the attach box.
+class AttachSongs final : public MusicAttachList {
+public:
+	AttachSongs(
+		QWidget *parent,
+		not_null<SessionController*> controller,
+		bool search)
+	: MusicAttachList(parent)
+	, _controller(controller)
+	, _session(&controller->session())
+	, _search(search) {
+		setMouseTracking(true);
+		if (!_search) {
+			if (const auto page = CastPage(_session, true)) {
+				_heard = page->heardTracks();
+			}
+			_shown = kFirst;
+		}
+		MusicCovers::Updates() | rpl::on_next([=] {
+			update();
+		}, lifetime());
+		const auto player = Media::Player::instance();
+		rpl::merge(
+			player->updatedNotifier() | rpl::to_empty,
+			player->trackChanged() | rpl::to_empty
+		) | rpl::on_next([=] {
+			update();
+		}, lifetime());
+		rebuild();
+	}
+
+	void setQuery(const QString &query) override {
+		if (!_search || _query == query) {
+			return;
+		}
+		_query = query;
+		_heard.clear();
+		_bots.clear();
+		_busy = (query.size() >= 2);
+		if (_busy) {
+			if (const auto page = CastPage(_session, true)) {
+				for (const auto &track : page->heardTracks()) {
+					if (MusicPage::Matches(track, query)) {
+						_heard.push_back(track);
+						if (_heard.size() == 6) {
+							break;
+						}
+					}
+				}
+			}
+			const auto answers = std::make_shared<std::vector<
+				std::pair<int, std::vector<Track>>>>();
+			SearchBots(_session, QPointer<QObject>(this), query, 12, [=](
+					std::vector<Track> tracks) {
+				if (_query != query) {
+					return false;
+				}
+				tracks.erase(ranges::remove_if(tracks, [](const Track &t) {
+					return !t.document
+						|| (t.duration > 0
+							&& t.duration < 60 * crl::time(1000));
+				}), end(tracks));
+				answers->emplace_back(int(answers->size()), std::move(tracks));
+				_bots = MusicPage::Mixed(*answers, _heard);
+				rebuild();
+				return true;
+			}, crl::guard(this, [=] {
+				if (_query == query) {
+					_busy = false;
+					_changes.fire({});
+				}
+			}));
+		}
+		rebuild();
+	}
+
+	bool hasRows() const override {
+		return !_rows.empty();
+	}
+	bool busy() const override {
+		return _busy;
+	}
+	rpl::producer<> stateChanged() const override {
+		return _changes.events();
+	}
+	rpl::producer<> selectionChanged() const override {
+		return _selectionChanges.events();
+	}
+	const std::vector<MusicAttachSong> &selected() const override {
+		return _selected;
+	}
+	void setSelectedLimit(int limit) override {
+		_limit = limit;
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return _height;
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		if (_rows.empty()) {
+			return;
+		}
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto clip = e->rect();
+		const auto pad = st::overviewFileLayout.songPadding.left();
+		for (const auto &[top, title] : _titles) {
+			p.setPen(st::windowActiveTextFg);
+			p.setFont(FontOf(st::semiboldFont, 14));
+			p.drawText(
+				QRect(pad, top, width() - pad * 2, kTitle()),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				title);
+		}
+		const auto state = Media::Player::instance()->getState(
+			AudioMsgId::Type::Song);
+		auto finding = false;
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			const auto &row = _rows[i];
+			const auto rect = QRect(0, row.top, width(), kRow());
+			if (!rect.intersects(clip)) {
+				continue;
+			}
+			finding = paintRow(p, i, rect, state) || finding;
+		}
+		if (_more.isValid()) {
+			if (_more.contains(_mouse)) {
+				p.fillRect(_more, st::windowBgOver);
+			}
+			p.setPen(st::windowActiveTextFg);
+			p.setFont(FontOf(st::semiboldFont, 13));
+			p.drawText(
+				_more.adjusted(pad + Px(42) + Px(12), 0, 0, 0),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				Window::Tr(u"Показать ещё"_q));
+		}
+		if (finding != _spin.animating()) {
+			if (finding) {
+				_spin.start();
+			} else {
+				_spin.stop();
+			}
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		_mouse = e->pos();
+		setCursor((rowAt(_mouse) >= 0 || _more.contains(_mouse))
+			? style::cur_pointer
+			: style::cur_default);
+		update();
+	}
+	void leaveEventHook(QEvent *e) override {
+		_mouse = QPoint(-1, -1);
+		update();
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		_pressed = (e->button() == Qt::LeftButton) ? rowAt(e->pos()) : -1;
+		_morePressed = (e->button() == Qt::LeftButton)
+			&& _more.contains(e->pos());
+	}
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		const auto pressed = std::exchange(_pressed, -1);
+		if (std::exchange(_morePressed, false) && _more.contains(e->pos())) {
+			_shown += kMore;
+			rebuild();
+			return;
+		}
+		const auto index = rowAt(e->pos());
+		if (index < 0 || index != pressed) {
+			return;
+		}
+		if (coverRect(_rows[index].top).contains(e->pos())) {
+			play(_rows[index].track);
+		} else {
+			toggle(_rows[index].track);
+		}
+	}
+
+private:
+	static constexpr auto kFirst = 5;
+	static constexpr auto kMore = 20;
+
+	struct Row {
+		Track track;
+		int top = 0;
+	};
+
+	[[nodiscard]] static int kRow() {
+		return Px(56);
+	}
+	[[nodiscard]] static int kTitle() {
+		return Px(36);
+	}
+	[[nodiscard]] static QString Key(const Track &track) {
+		return track.document
+			? QString::number(track.document->id)
+			: (MusicCovers::Normalized(track.performer)
+				+ '|'
+				+ MusicCovers::Normalized(track.title));
+	}
+
+	[[nodiscard]] QRect coverRect(int top) const {
+		const auto size = Px(42);
+		return QRect(
+			st::overviewFileLayout.songPadding.left(),
+			top + (kRow() - size) / 2,
+			size,
+			size);
+	}
+	[[nodiscard]] int rowAt(QPoint point) const {
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			if (QRect(0, _rows[i].top, width(), kRow()).contains(point)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+	// The song with its file: found before by its name.
+	[[nodiscard]] Track fileOf(const Track &track) const {
+		const auto i = track.document
+			? end(_files)
+			: _files.find(Key(track));
+		return (i != end(_files)) ? i->second : track;
+	}
+	[[nodiscard]] bool isSelected(DocumentData *document) const {
+		return document && ranges::contains(
+			_selected,
+			document,
+			&MusicAttachSong::document);
+	}
+
+	// Whether its file is being looked for (the circle goes round).
+	bool paintRow(
+			QPainter &p,
+			int index,
+			QRect rect,
+			const Media::Player::TrackState &state) {
+		const auto &track = _rows[index].track;
+		const auto key = Key(track);
+		const auto document = fileOf(track).document;
+		const auto finding = _finding.contains(key);
+		const auto chosen = isSelected(document) || _wanted.contains(key);
+		const auto over = rect.contains(_mouse);
+		const auto on = document
+			&& (state.id.audio() == document)
+			&& !Media::Player::IsStoppedOrStopping(state.state);
+		const auto plays = on && !Media::Player::IsPausedOrPausing(state.state);
+		if (over) {
+			p.fillRect(rect, st::windowBgOver);
+		}
+		const auto cover = coverRect(rect.top());
+		MusicCovers::Paint(p, cover, CoverOf(track), Px(10));
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, cover.contains(_mouse) ? 120 : 80));
+		p.drawRoundedRect(QRectF(cover), Px(10), Px(10));
+		const auto center = QPointF(cover.center()) + QPointF(0.5, 0.5);
+		if (finding) {
+			auto pen = QPen(Qt::white, Px(2));
+			pen.setCapStyle(Qt::RoundCap);
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			const auto radius = Px(9) * 1.;
+			p.drawArc(
+				QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2),
+				-int((crl::now() % 900) * 5760 / 900),
+				270 * 16);
+		} else {
+			const auto unit = Px(10) / 10.;
+			p.setBrush(Qt::white);
+			if (plays) {
+				p.drawRoundedRect(QRectF(center.x() - 5.5 * unit, center.y() - 6.5 * unit, 4 * unit, 13 * unit), unit, unit);
+				p.drawRoundedRect(QRectF(center.x() + 1.5 * unit, center.y() - 6.5 * unit, 4 * unit, 13 * unit), unit, unit);
+			} else {
+				p.drawPolygon(QPolygonF({
+					QPointF(center.x() - 4 * unit, center.y() - 7 * unit),
+					QPointF(center.x() + 7 * unit, center.y()),
+					QPointF(center.x() - 4 * unit, center.y() + 7 * unit),
+				}));
+			}
+		}
+
+		const auto pad = st::overviewFileLayout.songPadding.left();
+		const auto check = QRect(
+			width() - pad - Px(22),
+			rect.top() + (rect.height() - Px(22)) / 2,
+			Px(22),
+			Px(22));
+		if (chosen) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgActive);
+			p.drawEllipse(check);
+			auto pen = QPen(st::windowFgActive->c, Px(2));
+			pen.setCapStyle(Qt::RoundCap);
+			pen.setJoinStyle(Qt::RoundJoin);
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			const auto at = [&](double x, double y) {
+				return QPointF(
+					check.x() + check.width() * x,
+					check.y() + check.height() * y);
+			};
+			p.drawPolyline(QPolygonF({
+				at(0.29, 0.52),
+				at(0.44, 0.67),
+				at(0.72, 0.36),
+			}));
+		} else if (over) {
+			p.setPen(QPen(st::windowSubTextFg->c, Px(1) * 1.5));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(QRectF(check).adjusted(1, 1, -1, -1));
+		}
+
+		const auto left = cover.right() + Px(12);
+		const auto textWidth = check.x() - Px(10) - left;
+		const auto name = FontOf(st::semiboldFont, 13);
+		const auto small = FontOf(st::normalFont, 12);
+		p.setPen(on ? st::windowActiveTextFg : st::windowBoldFg);
+		p.setFont(name);
+		p.drawText(
+			QRect(left, rect.top() + Px(9), textWidth, Px(20)),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			Elided(name, track.title, textWidth));
+		auto about = track.performer;
+		if (track.duration > 0) {
+			about += (about.isEmpty() ? QString() : u" \u2022 "_q)
+				+ DurationText(track.duration);
+		}
+		p.setPen(st::windowSubTextFg);
+		p.setFont(small);
+		p.drawText(
+			QRect(left, rect.top() + Px(29), textWidth, Px(18)),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			Elided(small, about, textWidth));
+		return finding;
+	}
+
+	void rebuild() {
+		_rows.clear();
+		_titles.clear();
+		_more = QRect();
+		auto y = 0;
+		const auto add = [&](
+				const QString &title,
+				const std::vector<Track> &tracks,
+				int limit) {
+			if (tracks.empty()) {
+				return;
+			}
+			_titles.emplace_back(y, title);
+			y += kTitle();
+			for (auto i = 0; i != std::min(limit, int(tracks.size())); ++i) {
+				_rows.push_back({ .track = tracks[i], .top = y });
+				y += kRow();
+			}
+		};
+		add(
+			Window::Tr(u"Вы слушали"_q),
+			_heard,
+			_search ? int(_heard.size()) : _shown);
+		if (!_search && int(_heard.size()) > _shown) {
+			_more = QRect(0, y, std::max(width(), Px(100)), Px(40));
+			y += _more.height();
+		}
+		add(Window::Tr(u"Музыкальные боты"_q), _bots, int(_bots.size()));
+		_height = y ? (y + Px(8)) : 0;
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+		update();
+		_changes.fire({});
+	}
+
+	void resizeEvent(QResizeEvent *e) override {
+		if (_more.isValid()) {
+			_more.setWidth(width());
+		}
+	}
+
+	// The file of a song known by its name, as on the music page.
+	void find(const Track &track, Fn<void(Track)> done) {
+		if (const auto ready = fileOf(track); ready.document) {
+			done(ready);
+			return;
+		}
+		const auto page = CastPage(_session, true);
+		const auto key = Key(track);
+		if (!page || _finding.contains(key)) {
+			return;
+		}
+		_finding.emplace(key);
+		update();
+		page->findTrack(track, crl::guard(this, [=](std::optional<Track> found) {
+			_finding.remove(key);
+			if (found && found->document) {
+				_files.emplace(key, *found);
+				done(*found);
+			} else {
+				_wanted.remove(key);
+				if (_toPlay == key) {
+					_toPlay = QString();
+				}
+				_controller->showToast(Window::Tr(
+					u"«%1» не нашлась в Telegram"_q).arg(track.title));
+			}
+			update();
+		}));
+	}
+
+	// What was asked while the file was looked for.
+	void found(const QString &key, const Track &track) {
+		if (_wanted.remove(key)) {
+			choose(track);
+		}
+		if (_toPlay == key) {
+			_toPlay = QString();
+			Media::Player::instance()->playPause(
+				AudioMsgId(track.document, track.id));
+		}
+	}
+
+	void play(const Track &track) {
+		const auto key = Key(track);
+		_toPlay = key;
+		find(track, [=](Track ready) { found(key, ready); });
+	}
+
+	void toggle(const Track &track) {
+		const auto key = Key(track);
+		if (_wanted.remove(key)) {
+			update();
+			return;
+		}
+		if (const auto document = fileOf(track).document
+			; document && isSelected(document)) {
+			_selected.erase(ranges::find(
+				_selected,
+				document,
+				&MusicAttachSong::document));
+			update();
+			_selectionChanges.fire({});
+			return;
+		}
+		_wanted.emplace(key);
+		update();
+		find(track, [=](Track ready) { found(key, ready); });
+	}
+
+	void choose(const Track &track) {
+		if (isSelected(track.document)
+			|| int(_selected.size()) >= _limit) {
+			return;
+		}
+		_selected.push_back({ track.document, track.id });
+		update();
+		_selectionChanges.fire({});
+	}
+
+	const not_null<SessionController*> _controller;
+	const not_null<Main::Session*> _session;
+	const bool _search = false;
+	QString _query;
+	std::vector<Track> _heard;
+	std::vector<Track> _bots;
+	std::vector<Row> _rows;
+	std::vector<std::pair<int, QString>> _titles;
+	std::vector<MusicAttachSong> _selected;
+	base::flat_map<QString, Track> _files;
+	base::flat_set<QString> _finding;
+	base::flat_set<QString> _wanted; // Chosen, the file is not here yet.
+	QString _toPlay;
+	QRect _more;
+	QPoint _mouse = QPoint(-1, -1);
+	int _pressed = -1;
+	bool _morePressed = false;
+	int _shown = 0;
+	int _height = 0;
+	int _limit = 100;
+	bool _busy = false;
+	Ui::Animations::Basic _spin = Ui::Animations::Basic([this] { update(); });
+	rpl::event_stream<> _changes;
+	rpl::event_stream<> _selectionChanges;
+
+};
+
+
 [[nodiscard]] Media::Player::TrackState CastPlayerState() {
 	return Media::Player::instance()->getState(Type::Song);
 }
@@ -11773,6 +12361,13 @@ rpl::producer<> MusicCastQueueChanges() {
 
 rpl::producer<> MusicCastStartingChanges() {
 	return PendingChanges().events();
+}
+
+object_ptr<MusicAttachList> CreateMusicAttachList(
+		QWidget *parent,
+		not_null<SessionController*> controller,
+		bool search) {
+	return object_ptr<AttachSongs>(parent, controller, search);
 }
 
 } // namespace Window

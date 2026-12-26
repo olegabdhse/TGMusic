@@ -48,6 +48,8 @@ import java.util.regex.Pattern;
 public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     public static class Track {
+        /** Its last search had no answer at all (no connection): this is not "not found". */
+        public transient boolean unanswered;
         public String title = "";
         public String artist = "";
         public int duration;
@@ -519,9 +521,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         }
     }
 
-    // The cover of the song on Deezer, else on iTunes (it knows more Russian releases), else a picture of its artist:
-    // the artist's photo on Deezer or the cover of their other song on iTunes. Only a song nobody knows keeps the plane.
-    private String lookCover(Track t) throws Exception {
+    /** The cover of this very song in the catalogues, null when they do not know it; throws when they did not answer. */
+    private String releasedCover(Track t) throws Exception {
         final String artistName = mainArtistOf(t).trim();
         final String query = (artistName + " " + coreTitle(t)).trim();
         final JSONObject found = deezer("/search?limit=5&q=" + URLEncoder.encode(query, "UTF-8"));
@@ -546,6 +547,32 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             if (coverMatches(candidate, t)) return big(o.optString("artworkUrl100"));
         }
         if (found == null || found.has("error")) throw new java.io.IOException("Deezer does not answer"); // no network, or too many requests
+        return null;
+    }
+
+    /**
+     * Whether it is a real song (a page of a browser names its video like one): TRUE, FALSE, or null when the catalogues
+     * did not answer.
+     */
+    void checkReleased(Track t, Utilities.Callback<Boolean> done) {
+        coverSearch.execute(() -> {
+            Boolean released = null;
+            try {
+                released = !TextUtils.isEmpty(releasedCover(t));
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+            final Boolean result = released;
+            AndroidUtilities.runOnUIThread(() -> done.run(result));
+        });
+    }
+
+    // The cover of the song on Deezer, else on iTunes (it knows more Russian releases), else a picture of its artist:
+    // the artist's photo on Deezer or the cover of their other song on iTunes. Only a song nobody knows keeps the plane.
+    private String lookCover(Track t) throws Exception {
+        final String released = releasedCover(t);
+        if (released != null) return released;
+        final String artistName = mainArtistOf(t).trim();
         if (artistName.length() < 2) return null;
         final JSONObject artists = deezer("/search/artist?limit=1&q=" + URLEncoder.encode(artistName, "UTF-8"));
         final JSONArray artistData = artists != null ? artists.optJSONArray("data") : null;
@@ -1033,11 +1060,25 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     private static boolean sameSong(Track a, Track b) {
         final HashSet<String> ta = words(coreTitle(a)), tb = words(coreTitle(b));
         if (ta.isEmpty() || tb.isEmpty()) return false;
-        if ((double) common(ta, tb) / Math.max(ta.size(), tb.size()) < 0.6) return false;
+        // the same names in Latin and in Cyrillic letters are the same ("FOGEL" and "ФОГЕЛЬ")
+        if ((double) common(ta, tb) / Math.max(ta.size(), tb.size()) < 0.6 && !alike(coreTitle(a), coreTitle(b), true, 0.6)) return false;
         final HashSet<String> aa = words(FEAT.matcher(a.artist.length() > 0 ? a.artist : mainArtistOf(a)).replaceFirst(""));
         final HashSet<String> ab = words(FEAT.matcher(b.artist.length() > 0 ? b.artist : mainArtistOf(b)).replaceFirst(""));
         if (aa.isEmpty() || ab.isEmpty()) return true;
-        return (double) common(aa, ab) / Math.min(aa.size(), ab.size()) >= 0.5;
+        return (double) common(aa, ab) / Math.min(aa.size(), ab.size()) >= 0.5
+            || alike(a.artist.length() > 0 ? a.artist : mainArtistOf(a), b.artist.length() > 0 ? b.artist : mainArtistOf(b), false, 0.5);
+    }
+
+    private static boolean alike(String a, String b, boolean ofLonger, double part) {
+        final HashSet<String> wa = looseWords(FEAT.matcher(a).replaceFirst("")), wb = looseWords(FEAT.matcher(b).replaceFirst(""));
+        if (wa.isEmpty() || wb.isEmpty()) return false;
+        return (double) common(wa, wb) / (ofLonger ? Math.max(wa.size(), wb.size()) : Math.min(wa.size(), wb.size())) >= part;
+    }
+
+    // The artist is not to be trusted (SoundCloud and the pages give who uploaded it): the whole title and the length say it is the song.
+    private static boolean sameRecording(Track wanted, Track found) {
+        final String a = loose(coreTitle(wanted)), b = loose(coreTitle(found));
+        return a.length() >= 4 && a.equals(b) && wanted.duration > 0 && found.duration > 0 && Math.abs(wanted.duration - found.duration) <= 3;
     }
 
     // Puts a bot's or a file's tags in order: "Artist – Song" entirely in the title, "Song, Song". {artist, title}, or null if it is unclear what song this is.
@@ -1588,6 +1629,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (res != null) {
+                    searchAnswers++;
                     MessagesController.getInstance(account).putUsers(res.users, false);
                     MessagesController.getInstance(account).putChats(res.chats, false);
                 }
@@ -1649,6 +1691,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             final ArrayList<Track> tracks = new ArrayList<>();
             if (response instanceof TLRPC.messages_BotResults) {
                 final TLRPC.messages_BotResults res = (TLRPC.messages_BotResults) response;
+                searchAnswers++;
                 MessagesController.getInstance(account).putUsers(res.users, false);
                 for (TLRPC.BotInlineResult result : res.results) {
                     final Track t = fromBotResult(result);
@@ -2567,7 +2610,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
 
     /** A song another app played on the phone (TgDeviceMusic): first in the playlist of that app, once. */
     public void addDeviceSong(String source, Track track) {
-        if (!isSong(track)) return;
+        if (!isSong(track) || songIsMissed(track.key())) return;
         Playlist playlist = null;
         for (Playlist p : playlists) {
             if ((DEVICE_LINK + source).equals(p.link)) {
@@ -2819,7 +2862,7 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
     // a sped up one) has the same name but a longer or shorter length, and the words of the song do not fit it.
     private Track closest(Track track, ArrayList<Track> tracks, int wanted) {
         for (Track t : tracks) {
-            if (sameSong(t, track)) return t;
+            if (track.artist.length() > 0 || dash(track.title) > 0 ? sameSong(t, track) : sameRecording(track, t)) return t;
         }
         return null;
     }
@@ -2919,14 +2962,166 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
         }
     };
 
+    private int searchAnswers; // how many searches really answered: "not found" is not "no network"
+    private static final int ANSWERS_ENOUGH = 3;
+
+    /**
+     * The song under its name, then under the other ways to read it: "Artist - Song" given whole as the title (SoundCloud
+     * puts the uploader as the artist), "Song - Artist", the title alone. The other ways are asked only when nothing was found.
+     */
     private void lookUp(Track track, boolean tapped, Runnable done) {
-        final String query = (mainArtistOf(track) + " " + coreTitle(track)).trim();
+        final ArrayList<Track> readings = new ArrayList<>();
+        readings.add(track);
+        final int d = dash(track.title);
+        if (d > 0) {
+            final String head = track.title.substring(0, d).trim(), tail = track.title.substring(d + 3).trim();
+            addReading(readings, head, tail, track);
+            if (tapped) addReading(readings, tail, head, track);
+        }
+        if (tapped && track.artist.length() > 0 && track.duration > 0 && d <= 0) addReading(readings, "", track.title, track);
+        final int before = searchAnswers;
+        lookUpNext(track, readings, 0, tapped, () -> {
+            track.unanswered = !isFound(track) && searchAnswers == before;
+            if (tapped && !isFound(track)) {
+                final int answers = searchAnswers - before;
+                MusicJournal.add("nobody has it: " + readings.size() + " readings of the name, " + answers + " answers");
+                if (answers >= ANSWERS_ENOUGH) songMissed(track);
+            }
+            done.run();
+        });
+    }
+
+    private static void addReading(ArrayList<Track> readings, String artist, String title, Track of) {
+        if (normalize(title).isEmpty()) return;
+        final Track t = new Track();
+        t.artist = artist;
+        t.title = title;
+        t.duration = of.duration;
+        final String query = normalize(mainArtistOf(t) + coreTitle(t));
+        for (Track known : readings) {
+            if (normalize(mainArtistOf(known) + coreTitle(known)).equals(query)) return; // the same words would be asked again
+        }
+        readings.add(t);
+    }
+
+    private void lookUpNext(Track track, ArrayList<Track> readings, int index, boolean tapped, Runnable done) {
+        final int before = searchAnswers;
+        lookUpAs(track, readings.get(index), tapped, () -> {
+            if (isFound(track) || index + 1 >= readings.size() || searchAnswers == before) done.run(); // no answers: no connection
+            else lookUpNext(track, readings, index + 1, tapped, done);
+        });
+    }
+
+    // Songs that nobody has: not taken into the lists again for two weeks (kept on the disk).
+    private static final String SONG_MISSES = "songMiss";
+
+    private static boolean songIsMissed(String key) {
+        try {
+            return System.currentTimeMillis() - new JSONObject(sharedPrefs().getString(SONG_MISSES, "{}")).optLong(key) < COVER_MISS_MS;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // All the searches answered and nobody has it: a song that can't be played leaves "You listened" and the playlists of
+    // the apps of the phone. The playlists the user imported stay as they are.
+    private void songMissed(Track track) {
+        final String key = track.key();
+        if (key.length() < 2) return;
+        try {
+            final JSONObject misses = new JSONObject(sharedPrefs().getString(SONG_MISSES, "{}"));
+            misses.put(key, System.currentTimeMillis());
+            while (misses.length() > 500) misses.remove(misses.keys().next());
+            sharedPrefs().edit().putString(SONG_MISSES, misses.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        forgetSong(key);
+    }
+
+    /** The user takes a song out of "You listened". */
+    public void removeHeard(Track track) {
+        final String key = track.key();
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if (history.get(i).key().equals(key)) history.remove(i);
+        }
+        for (int i = heard.size() - 1; i >= 0; i--) {
+            if (heard.get(i).key().equals(key)) heard.remove(i);
+        }
+        writeHistory();
+        changed();
+    }
+
+    /** The user takes a song out of a playlist; the playlist of an app goes with its last song. */
+    public void removeFromPlaylist(Playlist playlist, Track track) {
+        final String key = track.key();
+        for (int i = playlist.tracks.size() - 1; i >= 0; i--) {
+            if (playlist.tracks.get(i).key().equals(key)) playlist.tracks.remove(i);
+        }
+        if (playlist.tracks.isEmpty() && deviceSourceOf(playlist) != null) playlists.remove(playlist);
+        writePlaylists();
+        changed();
+    }
+
+    /** Out of "You listened" and of the playlists of the apps of the phone. */
+    private void forgetSong(String key) {
+        boolean listened = false, played = false;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if (history.get(i).key().equals(key)) {
+                history.remove(i);
+                listened = true;
+            }
+        }
+        for (int i = heard.size() - 1; i >= 0; i--) {
+            if (heard.get(i).key().equals(key)) heard.remove(i);
+        }
+        for (Playlist p : playlists) {
+            if (deviceSourceOf(p) == null) continue;
+            for (int i = p.tracks.size() - 1; i >= 0; i--) {
+                if (p.tracks.get(i).key().equals(key)) {
+                    p.tracks.remove(i);
+                    played = true;
+                }
+            }
+        }
+        if (listened) writeHistory();
+        if (played) writePlaylists();
+        if (listened || played) {
+            MusicJournal.add("a song that can't be played left the lists");
+            changed();
+        }
+    }
+
+    /** The videos of the pages kept as songs before 1.0.8: once, those the catalogues of music do not know leave the lists. */
+    void checkKeptFrom(String source) {
+        for (Playlist p : playlists) {
+            if (!source.equals(deviceSourceOf(p))) continue;
+            for (Track t : new ArrayList<>(p.tracks)) {
+                checkReleased(t, released -> {
+                    if (Boolean.FALSE.equals(released)) forgetSong(t.key());
+                });
+            }
+        }
+    }
+
+    /** The file of a song for sending it: found as on a tap, null when nobody has it. */
+    public void fileOf(Track track, Utilities.Callback<MessageObject> done) {
+        resolve(track, true, () -> done.run(track.message));
+    }
+
+    private void lookUpAs(Track track, Track as, boolean tapped, Runnable done) {
+        // "chErniova_ Умри,если": the signs are not a part of the words, a search takes them for one long word
+        final String query = (mainArtistOf(as) + " " + coreTitle(as)).replaceAll("[^\\p{L}\\p{N}'’]+", " ").trim();
+        if (query.isEmpty()) {
+            done.run();
+            return;
+        }
         if (tapped) quietUntil = SystemClock.elapsedRealtime() + QUIET_AFTER_SEARCH_MS;
         // The length the song should have (from Deezer): a file of another version is taken only when no bot has this one.
         final int wanted = track.duration;
         final Track[] fallback = {null};
         searchTelegram(query, tapped ? 20 : 10, tracks -> {
-            final Track inChats = closest(track, tracks, wanted);
+            final Track inChats = closest(as, tracks, wanted);
             if (inChats != null) {
                 apply(track, inChats);
                 done.run();
@@ -2952,9 +3147,10 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
                 final String bot = bots.get(i);
                 AndroidUtilities.runOnUIThread(() -> {
                     if (finished[0]) return;
+                    if (tapped) restingBots.remove(bot); // the user waits for this very song: every bot is asked
                     searchBot(bot, query, botTracks -> {
                         if (finished[0]) return;
-                        final Track fromBot = closest(track, botTracks, wanted);
+                        final Track fromBot = closest(as, botTracks, wanted);
                         if (fromBot != null) {
                             finished[0] = true;
                             apply(track, fromBot);
@@ -3089,8 +3285,8 @@ public class MusicHub implements NotificationCenter.NotificationCenterDelegate {
             if (version != playVersion) return;
             keepShownCover(track, shownCover);
             if (track.message == null) {
-                Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr("Эта песня не нашлась в Telegram"), Toast.LENGTH_SHORT).show();
-                dropFromForYou(track);
+                Toast.makeText(ApplicationLoader.applicationContext, TgLang.tr(track.unanswered ? "Нет связи с Telegram, попробуйте ещё раз" : "Эта песня не нашлась в Telegram"), Toast.LENGTH_SHORT).show();
+                if (!track.unanswered) dropFromForYou(track);
                 TgDeviceMusic.resumeOthers(stopped);
                 if (ownStopped && controller.getPlayingMessageObject() == interrupted && controller.isMessagePaused()) controller.playMessage(interrupted);
                 return;

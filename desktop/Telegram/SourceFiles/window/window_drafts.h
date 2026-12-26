@@ -70,6 +70,10 @@ void SaveAbandonedFiles(
 // A draft of TG Check is open in the chat (no articles then: the menu has
 // no item of them, an article is held back).
 [[nodiscard]] bool InDraftMode(PeerId peer);
+// A message of the open draft is being edited.
+[[nodiscard]] bool EditingPart(PeerId peer);
+// The words of the empty field while a draft is open (empty: the usual ones).
+[[nodiscard]] QString FieldHint(PeerId peer);
 // A message of the preview of a draft (played, opened as a real one).
 [[nodiscard]] bool IsPreviewItem(FullMsgId id);
 [[nodiscard]] bool BlockRich(not_null<History*> history);
@@ -126,6 +130,7 @@ public:
 	Fn<void(const TextWithTags&)> setFieldText;
 	Fn<void(const QStringList&)> attachFiles;
 	Fn<void()> modeChanged;
+	Fn<void()> hintChanged;
 
 private:
 	void refresh();

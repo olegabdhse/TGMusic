@@ -7,6 +7,8 @@ TG Check: the music playing on the computer, see window_system_music.h.
 
 #include "base/platform/win/base_windows_winrt.h"
 #include "base/timer.h"
+#include "base/call_delayed.h"
+#include "window/window_music_covers.h"
 #include "settings.h"
 
 #include <winrt/Windows.Foundation.h>
@@ -396,6 +398,39 @@ void Remember(const Now &now) {
 	state.heardChanges.fire({});
 }
 
+// A page plays videos too, they have a title and an "artist" as songs do: only
+// a song the catalogue of music knows is kept. No answer: asked again.
+void RememberReleased(const Now &now, int tries) {
+	const auto query = now.performer + ' ' + now.title;
+	MusicCovers::Deezer(u"search"_q, {
+		{ u"q"_q, query.left(200) },
+		{ u"limit"_q, u"10"_q },
+	}, [=](QJsonObject root) {
+		if (!root.contains(u"data"_q)) {
+			if (tries < 3) {
+				base::call_delayed(15000, [=] {
+					RememberReleased(now, tries + 1);
+				});
+			}
+			return;
+		}
+		for (const auto &value : root.value(u"data"_q).toArray()) {
+			const auto song = value.toObject();
+			const auto artist = song.value(u"artist"_q).toObject()
+				.value(u"name"_q).toString();
+			if (MusicCovers::SameArtist(now.performer, artist)
+				&& MusicCovers::SameTitle(
+					now.title,
+					song.value(u"title"_q).toString())) {
+				if (Enabled()) {
+					Remember(now);
+				}
+				return;
+			}
+		}
+	});
+}
+
 void Apply(Read read) {
 	auto &state = Instance();
 	state.busy = false;
@@ -446,7 +481,11 @@ void Apply(Read read) {
 		if (state.heardFor >= kHeardAfter) {
 			state.heardDone = true;
 			if (WorthKeeping(state.now)) {
-				Remember(state.now);
+				if (SourceOf(state.now.appId).browser) {
+					RememberReleased(state.now, 0);
+				} else {
+					Remember(state.now);
+				}
 			}
 		}
 	}

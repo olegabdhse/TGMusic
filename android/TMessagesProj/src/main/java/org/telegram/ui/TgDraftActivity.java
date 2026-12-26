@@ -24,6 +24,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MediaDataController;
@@ -111,7 +112,18 @@ public class TgDraftActivity extends BaseFragment {
         menu.addSubItem(COLLAPSE, R.drawable.msg_go_down, TgLang.tr("Свернуть"));
         menu.addSubItem(DELETE, R.drawable.msg_delete, TgLang.tr("Удалить черновик")).setColors(getThemedColor(Theme.key_text_RedRegular), getThemedColor(Theme.key_text_RedRegular));
 
-        content = new SizeNotifierFrameLayout(context);
+        content = new SizeNotifierFrameLayout(context) {
+            // it lies under the bar, not behind it: the wallpaper starts at its very top
+            @Override
+            protected boolean isActionBarVisible() {
+                return false;
+            }
+
+            @Override
+            protected boolean isStatusBarVisible() {
+                return false;
+            }
+        };
         content.setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
         fragmentView = content;
 
@@ -424,6 +436,51 @@ public class TgDraftActivity extends BaseFragment {
         }
     }
 
+    // The photo flies out of its message and back into it; without the place the message was not told to show it again.
+    private final PhotoViewer.PhotoViewerProvider viewerProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
+        @Override
+        public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject message, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
+            if (message == null || listView == null) return null;
+            for (int i = 0; i < listView.getChildCount(); i++) {
+                final View view = listView.getChildAt(i);
+                if (!(view instanceof ChatMessageCell)) continue;
+                final ChatMessageCell cell = (ChatMessageCell) view;
+                if (cell.getMessageObject() == null || cell.getMessageObject().getId() != message.getId()) continue;
+                final ImageReceiver image = cell.getPhotoImage();
+                if (image == null) return null;
+                final int[] at = new int[2];
+                view.getLocationInWindow(at);
+                final PhotoViewer.PlaceProviderObject place = new PhotoViewer.PlaceProviderObject();
+                place.viewX = at[0];
+                place.viewY = at[1] + view.getPaddingTop();
+                place.parentView = listView;
+                place.imageReceiver = image;
+                if (needPreview) place.thumb = image.getBitmapSafe();
+                place.radius = image.getRoundRadius(true);
+                return place;
+            }
+            return null;
+        }
+
+        @Override
+        public void willHidePhotoViewer() {
+            showImagesAgain();
+        }
+    };
+
+    // The cells hide the photo the viewer shows and find out that it is closed only when they are drawn.
+    private void showImagesAgain() {
+        if (listView == null) return;
+        for (int i = 0; i < listView.getChildCount(); i++) {
+            final View view = listView.getChildAt(i);
+            if (view instanceof ChatMessageCell) {
+                final ImageReceiver image = ((ChatMessageCell) view).getPhotoImage();
+                if (image != null) image.setVisible(true, true);
+            }
+            view.invalidate();
+        }
+    }
+
     private class Adapter extends RecyclerListView.SelectionAdapter {
         private final Context context;
 
@@ -467,7 +524,7 @@ public class TgDraftActivity extends BaseFragment {
                     final MessageObject message = cell.getMessageObject();
                     if (message.type == MessageObject.TYPE_PHOTO || message.isVideo() || message.isGif()) {
                         PhotoViewer.getInstance().setParentActivity(TgDraftActivity.this);
-                        PhotoViewer.getInstance().openPhoto(message, null, 0, 0, 0, new PhotoViewer.EmptyPhotoViewerProvider());
+                        PhotoViewer.getInstance().openPhoto(message, null, 0, 0, 0, viewerProvider);
                     } else {
                         showOptions(cell, listView.getChildAdapterPosition(cell));
                     }

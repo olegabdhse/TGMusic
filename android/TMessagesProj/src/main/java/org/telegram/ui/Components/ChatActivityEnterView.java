@@ -11296,6 +11296,8 @@ public class ChatActivityEnterView extends FrameLayout implements
             messageEditText.setHintText(replyingMessageObject.messageOwner.reply_markup.placeholder, animated);
         } else if (editingMessageObject != null) {
             messageEditText.setHintText(editingCaption ? getString(R.string.Caption) : getString(R.string.TypeMessage));
+        } else if (draftHint != null) {
+            messageEditText.setHintText(draftHint, animated);
         } else if (paidMessagesStarsPrice > 0) {
             messageEditText.setHintText(StarsIntroActivity.replaceStars(LocaleController.formatString(R.string.TypeMessageForStars, LocaleController.formatNumber((int) paidMessagesStarsPrice, ',')), spans));
             if (spans[0] != null) {
@@ -15666,6 +15668,17 @@ public class ChatActivityEnterView extends FrameLayout implements
         setFieldText(text);
     }
 
+    private CharSequence draftHint; // TG Check: a draft is open, what is sent goes there
+
+    /** The words of the empty field while a draft is open (null: no draft); the gift button hides meanwhile. */
+    public void setDraftHint(CharSequence hint, boolean animated) {
+        if (TextUtils.equals(draftHint, hint)) return;
+        final boolean toggled = (draftHint == null) != (hint == null);
+        draftHint = hint;
+        updateFieldHint(animated);
+        if (toggled) updateGiftButton(animated);
+    }
+
     public void updateGiftButton(boolean animated) {
 
         final TLRPC.UserFull userInfo = getParentFragment() == null ? null : getParentFragment().getCurrentUserInfo();
@@ -15697,7 +15710,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                     userInfo.disallowed_stargifts.disallow_unique_stargifts
                 )
             ) &&
-            parentFragment != null && parentFragment.getChatMode() == 0;
+            parentFragment != null && parentFragment.getChatMode() == 0 && draftHint == null;
 
         if (!visible && birthdayHint != null) {
             birthdayHint.hide();
